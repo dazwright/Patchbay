@@ -15,7 +15,7 @@ import {
 import { RollbackAndWmiModal } from './components/RollbackAndWmiModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { checkLocalAgent, runLiveAgentScan } from './services/localAgent';
-import { PatchProgressEvent } from './types/electron';
+import { PatchProgressEvent, InstallTargetSpec } from './types/electron';
 
 const STORAGE_SPECS_KEY = 'patchbay_specs_v2';
 const STORAGE_DRIVERS_KEY = 'patchbay_drivers_v4';
@@ -108,7 +108,8 @@ export default function App() {
       const data = await window.electronAPI.scanPcDrivers();
       const parsedDrivers = parsePowerShellDriverExport(
         JSON.stringify(data.drivers || []),
-        Array.isArray(data.pendingUpdates) ? data.pendingUpdates : []
+        Array.isArray(data.pendingUpdates) ? data.pendingUpdates : [],
+        Array.isArray(data.catalogMatches) ? data.catalogMatches : []
       );
       if (parsedDrivers.length > 0) {
         setDrivers(parsedDrivers);
@@ -126,9 +127,11 @@ export default function App() {
         motherboard: data.motherboard || prev.motherboard,
         biosVersion: data.bios || prev.biosVersion,
         lastScanDate: new Date().toLocaleTimeString('en-US', { hour12: false }),
-        importedCustomFile: `Native WMI + WUA (${data.hostname || 'HOST'})`,
+        importedCustomFile: `Native WMI + WUA + Catalog (${data.hostname || 'HOST'})`,
         wuaStatus: data.wuaStatus || 'ok',
         wuaError: data.wuaError || undefined,
+        catalogStatus: data.catalogStatus || 'ok',
+        catalogCheckedCount: data.catalogCheckedCount || 0,
       }));
       return parsedDrivers.length > 0;
     } catch (err) {
@@ -197,7 +200,7 @@ export default function App() {
       name: n.name,
       busLane: n.busLane,
       infFile: n.infFile,
-      wuaUpdateId: n.wuaUpdateId,
+      wuaUpdateId: n.wuaUpdateId || n.catalogUpdateId,
       status: 'pending',
       downloadUrl: n.downloadUrl,
       wingetCommand: n.wingetCommand,
@@ -228,8 +231,26 @@ export default function App() {
       return;
     }
 
-    const wuaTargets = targetNodes.filter((n) => !!n.wuaUpdateId);
-    if (wuaTargets.length === 0) {
+    const installTargets: InstallTargetSpec[] = [];
+    targetNodes.forEach((n) => {
+      if (n.wuaUpdateId) {
+        installTargets.push({
+          id: n.id,
+          name: n.name,
+          source: 'windows_update',
+          updateId: n.wuaUpdateId,
+        });
+      } else if (n.catalogUpdateId) {
+        installTargets.push({
+          id: n.id,
+          name: n.name,
+          source: 'ms_catalog',
+          updateId: n.catalogUpdateId,
+        });
+      }
+    });
+
+    if (installTargets.length === 0) {
       setPipeline({
         active: true,
         completed: true,
@@ -239,14 +260,14 @@ export default function App() {
         nodes: queue.map((n) => ({
           ...n,
           status: 'failed',
-          errorMessage: 'Not a Windows Update package — use Install .INF or OEM Portal',
+          errorMessage: 'Not a Windows Update / MS Catalog package — use Install .INF or OEM Portal',
         })),
         logs: [
-          'Selected driver(s) do not have a Windows Update Agent UpdateID.',
+          'Selected driver(s) do not have a Windows Update or Microsoft Catalog package ID.',
           'Use "Install .INF" to deploy an extracted OEM driver package via pnputil.exe, or open OEM Portal.',
         ],
         error:
-          'No Windows Update Agent UpdateIDs were found for the selected driver(s).',
+          'No Windows Update or Microsoft Update Catalog package IDs were found for the selected driver(s).',
       });
       return;
     }
@@ -304,7 +325,7 @@ export default function App() {
 
     try {
       const result = await window.electronAPI.installWindowsDrivers({
-        updateIds: wuaTargets.map((n) => n.wuaUpdateId!),
+        targets: installTargets,
         createRestorePoint: autoRestoreArmed,
       });
 

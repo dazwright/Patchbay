@@ -15,9 +15,21 @@ export interface WuaPendingDriverUpdate {
   KBArticleIDs?: string[];
 }
 
+export interface CatalogDriverMatch {
+  queryKey: string;
+  updateId: string;
+  title: string;
+  products: string;
+  classification: string;
+  lastUpdated: string;
+  version: string;
+  size: string;
+}
+
 export interface ElectronScanPayload {
   hostname?: string;
   os?: string;
+  osBuildNumber?: number;
   cpu?: string;
   memoryGb?: number;
   gpu?: string;
@@ -27,6 +39,9 @@ export interface ElectronScanPayload {
   pendingUpdates?: WuaPendingDriverUpdate[];
   wuaStatus?: 'ok' | 'unavailable';
   wuaError?: string;
+  catalogMatches?: CatalogDriverMatch[];
+  catalogStatus?: 'ok' | 'partial' | 'unavailable';
+  catalogCheckedCount?: number;
 }
 
 export interface PatchProgressEvent {
@@ -34,6 +49,13 @@ export interface PatchProgressEvent {
   target?: string;
   status?: string;
   message: string;
+}
+
+export interface InstallTargetSpec {
+  id: string;
+  name: string;
+  source: 'windows_update' | 'ms_catalog';
+  updateId: string;
 }
 
 export interface DriverInstallOutcome {
@@ -70,7 +92,7 @@ export interface ElectronAPI {
   platform: string;
   scanPcDrivers: () => Promise<ElectronScanPayload>;
   installWindowsDrivers: (params: {
-    updateIds: string[];
+    targets: InstallTargetSpec[];
     createRestorePoint: boolean;
   }) => Promise<InstallDriversResult>;
   installLocalInf: () => Promise<InstallInfResult>;

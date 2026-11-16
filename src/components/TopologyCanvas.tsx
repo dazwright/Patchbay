@@ -452,11 +452,13 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                 }
               >
                 {isScanning
-                  ? 'QUERYING WMI & WINDOWS UPDATE...'
-                  : specs.wuaStatus === 'unavailable'
-                  ? 'WUA QUERY UNAVAILABLE'
+                  ? 'QUERYING WMI, WUA & MS CATALOG...'
+                  : specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable'
+                  ? 'UPDATE CATALOGS UNAVAILABLE'
                   : outdatedCount > 0
                   ? `${outdatedCount} ${outdatedCount === 1 ? 'Driver needs updates' : 'Drivers need updates'}`
+                  : specs.catalogCheckedCount
+                  ? `All Drivers up to date (${specs.catalogCheckedCount} HWIDs checked)`
                   : 'All Drivers up to date'}
               </span>
             </div>
@@ -470,14 +472,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
               <Check className="w-5 h-5" />
             </div>
             <div className="font-mono text-xs font-semibold text-[#34D399] uppercase tracking-wider">
-              {specs.wuaStatus === 'unavailable'
+              {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable'
                 ? `Scanned ${drivers.length} Installed Drivers`
                 : `All ${drivers.length} Hardware Drivers Up To Date`}
             </div>
             <p className="text-xs text-slate-400 mt-1.5">
-              {specs.wuaStatus === 'unavailable'
-                ? `Windows Update Agent could not be reached (${specs.wuaError || 'service offline'}). Enable the filter below to inspect all ${drivers.length} local WMI drivers.`
-                : 'Windows Update Agent reported 0 pending WHQL driver updates. Enable the filter below to inspect all installed drivers and bus links.'}
+              {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable'
+                ? `Neither Windows Update Agent nor Microsoft Update Catalog could be reached (${specs.wuaError || 'offline'}). Enable the filter below to inspect all ${drivers.length} local WMI drivers.`
+                : `Checked Windows Update Agent and ${specs.catalogCheckedCount || 0} Hardware IDs against Microsoft Update Catalog with 0 newer WHQL revisions found. Enable the filter above to inspect all installed drivers and bus links.`}
             </p>
             <button
               type="button"

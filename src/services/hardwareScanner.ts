@@ -1,5 +1,5 @@
 import { DriverItem, SystemSpecs, DriverCategory, UpdateSeverity } from '../types/driver';
-import { WuaPendingDriverUpdate } from '../types/electron';
+import { WuaPendingDriverUpdate, CatalogDriverMatch } from '../types/electron';
 
 /**
  * Probes host runtime hardware capabilities via WebGL & Navigator APIs.
@@ -575,12 +575,27 @@ function formatByteSize(bytes?: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+function extractCatalogQueryPrefix(hwId: string): string | null {
+  if (!hwId) return null;
+  const upper = hwId.toUpperCase().trim();
+  const pci = /^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/.exec(upper);
+  if (pci) return pci[1];
+  const hda = /^(HDAUDIO\\FUNC_01&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/.exec(upper);
+  if (hda) return hda[1];
+  const usb = /^(USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})/.exec(upper);
+  if (usb) return usb[1];
+  const bth = /^(BTH(?:HF|LE|MODEM|MS)?\\[A-Z0-9_&-]+)/.exec(upper);
+  if (bth) return bth[1].split('&REV_')[0];
+  return null;
+}
+
 /**
- * Parses real PowerShell Win32_PnPSignedDriver JSON output + real Windows Update Agent (WUA) pending driver updates.
+ * Parses real PowerShell Win32_PnPSignedDriver JSON output + real Windows Update Agent (WUA) + Microsoft Update Catalog updates.
  */
 export function parsePowerShellDriverExport(
   rawContent: string,
-  pendingUpdates: WuaPendingDriverUpdate[] = []
+  pendingUpdates: WuaPendingDriverUpdate[] = [],
+  catalogMatches: CatalogDriverMatch[] = []
 ): DriverItem[] {
   try {
     const trimmed = rawContent.trim().replace(/^\uFEFF/, '');
@@ -590,6 +605,13 @@ export function parsePowerShellDriverExport(
       const seen = new Set<string>();
       const results: DriverItem[] = [];
       const matchedUpdateIds = new Set<string>();
+      const matchedCatalogKeys = new Set<string>();
+      const catalogByKey = new Map<string, CatalogDriverMatch>();
+      catalogMatches.forEach((m) => {
+        if (m && m.queryKey && !catalogByKey.has(m.queryKey)) {
+          catalogByKey.set(m.queryKey, m);
+        }
+      });
 
       items.forEach((raw: Record<string, unknown>, index: number) => {
         const deviceName = String(raw.DeviceName || raw.Caption || raw.FriendlyName || '').trim();
@@ -624,7 +646,7 @@ export function parsePowerShellDriverExport(
         const normDevHw = normalizeHwPrefix(hardwareId);
         const lowerName = deviceName.toLowerCase();
 
-        // Match strictly against REAL pending Windows Update driver updates
+        // 1) Match against pending Windows Update Agent driver updates
         const matchedWua = pendingUpdates.find((u) => {
           if (matchedUpdateIds.has(u.UpdateID)) return false;
           if (u.DriverHardwareID) {
@@ -644,31 +666,64 @@ export function parsePowerShellDriverExport(
           matchedUpdateIds.add(matchedWua.UpdateID);
         }
 
-        const isOutdated = !!matchedWua;
+        // 2) If not queued in WUA, match against live Microsoft Update Catalog findings
+        const qKey = extractCatalogQueryPrefix(hardwareId);
+        const matchedCatalog =
+          !matchedWua && qKey && !matchedCatalogKeys.has(qKey)
+            ? catalogByKey.get(qKey)
+            : undefined;
+
+        if (matchedCatalog && qKey) {
+          matchedCatalogKeys.add(qKey);
+        }
+
+        const isOutdated = !!(matchedWua || matchedCatalog);
         const severity: UpdateSeverity = matchedWua
           ? matchedWua.MsrcSeverity === 'Critical' || matchedWua.MsrcSeverity === 'Important'
+            ? 'critical'
+            : 'recommended'
+          : matchedCatalog
+          ? /security|critical/i.test(matchedCatalog.title)
             ? 'critical'
             : 'recommended'
           : 'up_to_date';
 
         const extractedWuaVer = matchedWua ? extractVersionFromTitle(matchedWua.Title) : null;
-        const latestVer = matchedWua ? extractedWuaVer || 'Windows Update Rev' : driverVersion;
-        const shortLatestVer = matchedWua ? (extractedWuaVer ? shortenVersion(extractedWuaVer) : 'WUA Ready') : shortenVersion(driverVersion);
-        const latestDt = matchedWua?.DriverVerDate || (matchedWua ? 'Catalog Ready' : driverDate);
+        const latestVer = matchedWua
+          ? extractedWuaVer || 'Windows Update Rev'
+          : matchedCatalog
+          ? matchedCatalog.version
+          : driverVersion;
+        const shortLatestVer = matchedWua
+          ? extractedWuaVer
+            ? shortenVersion(extractedWuaVer)
+            : 'WUA Ready'
+          : matchedCatalog
+          ? shortenVersion(matchedCatalog.version)
+          : shortenVersion(driverVersion);
+        const latestDt = matchedWua?.DriverVerDate || matchedCatalog?.lastUpdated || (matchedWua ? 'Catalog Ready' : driverDate);
 
-        const cleanSearchQuery = encodeURIComponent(hardwareId.split('\\')[0] || deviceName);
+        const cleanSearchQuery = encodeURIComponent(qKey || hardwareId.split('\\')[0] || deviceName);
         const oem = resolveOemPortal(manufacturer, deviceName, hardwareId);
         const infBase = String(raw.InfName || `${category}_drv_${index}.inf`);
 
         results.push({
-          id: matchedWua ? `wua-${matchedWua.UpdateID}` : `wmi-node-${index}`,
+          id: matchedWua
+            ? `wua-${matchedWua.UpdateID}`
+            : matchedCatalog
+            ? `cat-${matchedCatalog.updateId}`
+            : `wmi-node-${index}`,
           name: deviceName,
           busLane: inferBusLane(category, deviceName, hardwareId),
           category,
           manufacturer,
           hardwareId,
           infFile: infBase,
-          sha256: matchedWua ? `WUA:${matchedWua.UpdateID.slice(0, 12)}` : `INF:${infBase}`,
+          sha256: matchedWua
+            ? `WUA:${matchedWua.UpdateID.slice(0, 12)}`
+            : matchedCatalog
+            ? `CAT:${matchedCatalog.updateId.slice(0, 12)}`
+            : `INF:${infBase}`,
           installedVersion: driverVersion,
           shortInstalledVersion: shortenVersion(driverVersion),
           installedDate: driverDate,
@@ -678,7 +733,11 @@ export function parsePowerShellDriverExport(
           severity,
           staged: isOutdated,
           whqlCertified: true,
-          fileSize: matchedWua ? formatByteSize(matchedWua.MaxDownloadSize) : 'Installed INF',
+          fileSize: matchedWua
+            ? formatByteSize(matchedWua.MaxDownloadSize)
+            : matchedCatalog
+            ? matchedCatalog.size
+            : 'Installed INF',
           releaseType: severity === 'critical' ? 'Security Hotfix' : 'WHQL Certified',
           cveSecurityFixes:
             matchedWua && (matchedWua.MsrcSeverity === 'Critical' || matchedWua.MsrcSeverity === 'Important')
@@ -689,18 +748,28 @@ export function parsePowerShellDriverExport(
                 matchedWua.Title,
                 matchedWua.Description || 'Signed driver update offered by Microsoft Windows Update Agent.',
               ]
+            : matchedCatalog
+            ? [
+                matchedCatalog.title,
+                `Newer WHQL revision (${matchedCatalog.version}, published ${matchedCatalog.lastUpdated}) found in Microsoft Update Catalog (${matchedCatalog.classification}).`,
+                `Target OS Matrix: ${matchedCatalog.products}`,
+              ]
             : [
                 'Enumerated from local Windows Win32_PnPSignedDriver bus registry.',
-                'No newer WHQL driver package is currently offered via Windows Update.',
+                'No newer WHQL driver package was found in Windows Update or Microsoft Update Catalog for this Hardware ID.',
               ],
           downloadUrl: matchedWua?.SupportUrl || oem.downloadUrl,
-          microsoftCatalogUrl: `https://www.catalog.update.microsoft.com/Search.aspx?q=${cleanSearchQuery}`,
+          microsoftCatalogUrl: matchedCatalog
+            ? `https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=${matchedCatalog.updateId}`
+            : `https://www.catalog.update.microsoft.com/Search.aspx?q=${cleanSearchQuery}`,
           wingetCommand: oem.wingetCommand,
           location: String(raw.LocationInfo || raw.LocationInformation || 'Windows Device Manager'),
           wuaUpdateId: matchedWua?.UpdateID,
+          catalogUpdateId: matchedCatalog?.updateId,
+          catalogProducts: matchedCatalog?.products,
           kbArticleIds: matchedWua?.KBArticleIDs,
           rebootRequired: matchedWua?.RebootRequired,
-          installSource: matchedWua ? 'windows_update' : 'oem_manual',
+          installSource: matchedWua ? 'windows_update' : matchedCatalog ? 'ms_catalog' : 'oem_manual',
         });
       });
 

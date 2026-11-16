@@ -48,9 +48,11 @@ export interface DriverItem {
     label: string;
   }>;
   wuaUpdateId?: string;
+  catalogUpdateId?: string;
+  catalogProducts?: string;
   kbArticleIds?: string[];
   rebootRequired?: boolean;
-  installSource?: 'windows_update' | 'oem_manual' | 'reference';
+  installSource?: 'windows_update' | 'ms_catalog' | 'oem_manual' | 'reference';
 }
 
 export interface SystemSpecs {
@@ -68,4 +70,6 @@ export interface SystemSpecs {
   importedCustomFile?: string;
   wuaStatus?: 'ok' | 'unavailable' | 'preview';
   wuaError?: string;
+  catalogStatus?: 'ok' | 'partial' | 'unavailable' | 'preview';
+  catalogCheckedCount?: number;
 }

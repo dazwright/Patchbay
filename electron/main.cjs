@@ -2,6 +2,8 @@ const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
 const { execFile, spawn } = require('child_process');
 
 let mainWindow = null;
@@ -59,7 +61,271 @@ app.on('window-all-closed', () => {
   }
 });
 
-// 1. Native Windows WMI + Windows Update Agent (WUA) Real Driver Scanner
+// ---- Hardware ID & Version Helpers for Microsoft Update Catalog ----
+
+const GENERIC_SKIP_RE = /motherboard resources|system timer|system cmos|high precision event|direct memory access|numeric data processor|programmable interrupt|composite bus|umbus|ndis virtual|wan miniport|remote desktop|hyper-v|generic monitor|generic volume|\bvolume\b|print queue|softwaredevice|hid-compliant|generic usb hub|usb root hub|pci-to-pci bridge|pci standard/i;
+
+function extractCatalogQueryKey(hwId) {
+  if (!hwId || typeof hwId !== 'string') return null;
+  const upper = hwId.toUpperCase().trim();
+  const pci = /^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/.exec(upper);
+  if (pci) return pci[1];
+  const hda = /^(HDAUDIO\\FUNC_01&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/.exec(upper);
+  if (hda) return hda[1];
+  const usb = /^(USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})/.exec(upper);
+  if (usb) return usb[1];
+  const bth = /^(BTH(?:HF|LE|MODEM|MS)?\\[A-Z0-9_&-]+)/.exec(upper);
+  if (bth) return bth[1].split('&REV_')[0];
+  return null;
+}
+
+function parseVersionTuple(v) {
+  if (!v || typeof v !== 'string') return null;
+  const clean = v.trim();
+  if (!/^\d+(?:\.\d+){2,3}$/.test(clean)) return null;
+  return clean.split('.').map((n) => parseInt(n, 10));
+}
+
+function compareDottedVersions(a, b) {
+  const va = parseVersionTuple(a);
+  const vb = parseVersionTuple(b);
+  if (!va || !vb) return 0;
+  for (let i = 0; i < 4; i++) {
+    const na = va[i] || 0;
+    const nb = vb[i] || 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+function parseDriverDateMs(rawDate) {
+  if (!rawDate) return NaN;
+  const str = String(rawDate).trim();
+  const msMatch = /\/Date\((\d+)\)\//.exec(str);
+  if (msMatch) return Number(msMatch[1]);
+  if (/^\d{8}/.test(str)) {
+    return Date.parse(`${str.slice(0, 4)}-${str.slice(4, 6)}-${str.slice(6, 8)}`);
+  }
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(str);
+  if (us) {
+    return Date.UTC(Number(us[3]), Number(us[1]) - 1, Number(us[2]));
+  }
+  return Date.parse(str);
+}
+
+function isCatalogRowCompatible(row, driver, osBuildNumber) {
+  if (!row.classification || !/^Drivers\b/i.test(row.classification)) return false;
+
+  const combinedMeta = `${row.title} ${row.products}`.toLowerCase();
+  if (combinedMeta.includes('arm64')) return false;
+  if (/\bx86\b/.test(combinedMeta) && !/\bx64\b|amd64/.test(combinedMeta)) {
+    // Many universal catalog entries don't tag arch; only reject if explicitly labeled x86-only
+    if (/\bfor x86\b|\(x86\)/.test(combinedMeta)) return false;
+  }
+
+  const prods = row.products.toLowerCase();
+  const isWin11Host = osBuildNumber >= 22000;
+  const hasWin11 = prods.includes('windows 11');
+  const hasWin10 = prods.includes('windows 10');
+
+  if (!hasWin11 && !hasWin10) return false;
+  if (!isWin11Host && !hasWin10) return false;
+
+  if (isWin11Host && hasWin11) {
+    // Guard against future Windows 11 release branches (e.g., 25H2 driver on 23H2 host)
+    if (prods.includes('version 25h2') && osBuildNumber < 26200 && !prods.includes('24h2') && !prods.includes('22h2')) {
+      return false;
+    }
+    if (prods.includes('version 24h2') && osBuildNumber < 26100 && !prods.includes('23h2') && !prods.includes('22h2')) {
+      return false;
+    }
+  }
+
+  // Vendor alignment check to prevent cross-OEM false matches on shared controller IDs
+  const mfg = String(driver.Manufacturer || '').toLowerCase();
+  const titleLower = row.title.toLowerCase();
+  const vendorChecks = [
+    ['nvidia', ['nvidia']],
+    ['amd', ['amd', 'advanced micro']],
+    ['advanced micro', ['amd', 'advanced micro']],
+    ['intel', ['intel']],
+    ['realtek', ['realtek']],
+    ['qualcomm', ['qualcomm', 'atheros']],
+    ['mediatek', ['mediatek']],
+    ['broadcom', ['broadcom']],
+    ['asmedia', ['asmedia']],
+    ['samsung', ['samsung']],
+    ['logitech', ['logitech']],
+    ['synaptics', ['synaptics']],
+    ['elan', ['elan']],
+  ];
+  for (const [mfgKey, titleTokens] of vendorChecks) {
+    if (mfg.includes(mfgKey)) {
+      if (!titleTokens.some((tok) => titleLower.includes(tok))) {
+        return false;
+      }
+      break;
+    }
+  }
+
+  // Strict version comparison
+  const cmp = compareDottedVersions(row.version, String(driver.DriverVersion || ''));
+  if (cmp <= 0) return false;
+
+  const rowVer = parseVersionTuple(row.version);
+  const instVer = parseVersionTuple(String(driver.DriverVersion || ''));
+  if (rowVer && instVer && rowVer[0] === 10 && instVer[0] > 10) return false;
+
+  // Strict date check: require catalog update date to be at least 7 days newer than installed date
+  const catMs = parseDriverDateMs(row.lastUpdated);
+  const instMs = parseDriverDateMs(driver.DriverDate);
+  if (!isNaN(catMs) && !isNaN(instMs)) {
+    if (catMs <= instMs + 7 * 86400 * 1000) return false;
+  }
+
+  return true;
+}
+
+async function fetchCatalogRowsForQuery(queryKey) {
+  const url = `https://www.catalog.update.microsoft.com/Search.aspx?q=${encodeURIComponent(queryKey)}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const rowRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+    const rows = [];
+    let m;
+    while ((m = rowRegex.exec(html))) {
+      const rowHtml = m[1];
+      if (!rowHtml.includes('goToDetails')) continue;
+      const idMatch = /goToDetails\("([^"]+)"\)/.exec(rowHtml);
+      if (!idMatch) continue;
+      const tds = [...rowHtml.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((x) =>
+        x[1]
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/\s+/g, ' ')
+          .trim()
+      );
+      if (tds.length < 7) continue;
+      const sizeMatch = /(\d+(?:\.\d+)?\s*(?:KB|MB|GB))/i.exec(tds[6]);
+      rows.push({
+        updateId: idMatch[1],
+        title: tds[1],
+        products: tds[2],
+        classification: tds[3],
+        lastUpdated: tds[4],
+        version: tds[5],
+        size: sizeMatch ? sizeMatch[1] : tds[6],
+      });
+      if (rows.length >= 25) break;
+    }
+    return rows;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function queryMicrosoftUpdateCatalog(drivers, osBuildNumber) {
+  // Map unique normalized Hardware ID query keys -> representative drivers
+  const queryToDrivers = new Map();
+  for (const drv of drivers) {
+    const devName = String(drv.DeviceName || '');
+    if (!devName || GENERIC_SKIP_RE.test(devName)) continue;
+    const rawHw = String(drv.HardWareID || drv.DeviceID || '');
+    const qKey = extractCatalogQueryKey(rawHw);
+    if (!qKey) continue;
+    if (!queryToDrivers.has(qKey)) {
+      queryToDrivers.set(qKey, []);
+    }
+    queryToDrivers.get(qKey).push(drv);
+  }
+
+  const keys = Array.from(queryToDrivers.keys()).slice(0, 36);
+  if (keys.length === 0) {
+    return { matches: [], status: 'ok', checkedCount: 0 };
+  }
+
+  const matches = [];
+  let failures = 0;
+  let cursor = 0;
+  const concurrency = 6;
+
+  async function worker() {
+    while (cursor < keys.length) {
+      const idx = cursor++;
+      const qKey = keys[idx];
+      try {
+        const rows = await fetchCatalogRowsForQuery(qKey);
+        const relatedDrivers = queryToDrivers.get(qKey) || [];
+        for (const drv of relatedDrivers) {
+          const compatible = rows.filter((r) => isCatalogRowCompatible(r, drv, osBuildNumber));
+          if (compatible.length > 0) {
+            // Pick highest driver version (preferring explicit Windows 11 match on Win11 hosts)
+            compatible.sort((a, b) => {
+              const verCmp = compareDottedVersions(b.version, a.version);
+              if (verCmp !== 0) return verCmp;
+              const a11 = a.products.toLowerCase().includes('windows 11') ? 1 : 0;
+              const b11 = b.products.toLowerCase().includes('windows 11') ? 1 : 0;
+              return b11 - a11;
+            });
+            const best = compatible[0];
+            matches.push({
+              queryKey: qKey,
+              updateId: best.updateId,
+              title: best.title,
+              products: best.products,
+              classification: best.classification,
+              lastUpdated: best.lastUpdated,
+              version: best.version,
+              size: best.size,
+            });
+            break;
+          }
+        }
+      } catch {
+        failures++;
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, keys.length) }, () => worker()));
+
+  const status =
+    failures === keys.length ? 'unavailable' : failures > 0 ? 'partial' : 'ok';
+
+  return { matches, status, checkedCount: keys.length };
+}
+
+async function resolveCatalogCabUrls(updateId) {
+  const body = new URLSearchParams({
+    updateIDs: JSON.stringify([{ size: 0, languages: '', uidInfo: updateId, updateID: updateId }]),
+  });
+  const res = await fetch('https://www.catalog.update.microsoft.com/DownloadDialog.aspx', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    },
+    body: body.toString(),
+  });
+  if (!res.ok) {
+    throw new Error(`Microsoft Update Catalog returned HTTP ${res.status}`);
+  }
+  const html = await res.text();
+  const cabMatches = [...html.matchAll(/https?:\/\/[^"'\s<>]+\.cab/gi)].map((m) => m[0]);
+  return Array.from(new Set(cabMatches));
+}
+
+// 1. Native Windows WMI + Online Windows Update Agent (WUA) + Live MS Catalog Scanner
 ipcMain.handle('scan-pc-drivers', async () => {
   if (process.platform !== 'win32') {
     throw new Error('Native WMI driver scanning is only supported on Windows.');
@@ -67,7 +333,9 @@ ipcMain.handle('scan-pc-drivers', async () => {
 
   const psScript = `
     $ErrorActionPreference = 'SilentlyContinue'
-    $os = (Get-CimInstance Win32_OperatingSystem).Caption
+    $osObj = Get-CimInstance Win32_OperatingSystem
+    $os = $osObj.Caption
+    $buildNum = [int]$osObj.BuildNumber
     $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
     $cs = Get-CimInstance Win32_ComputerSystem
     $mem = [math]::Round($cs.TotalPhysicalMemory / 1GB, 0)
@@ -76,7 +344,7 @@ ipcMain.handle('scan-pc-drivers', async () => {
     $bios = Get-CimInstance Win32_BIOS
     $drivers = @(Get-CimInstance Win32_PnPSignedDriver |
       Where-Object { $_.DeviceName -ne $null -and $_.DriverVersion -ne $null } |
-      Select-Object DeviceName, DriverVersion, DriverDate, Manufacturer, HardWareID, DeviceClass, LocationInfo, InfName)
+      Select-Object DeviceName, DriverVersion, DriverDate, Manufacturer, HardWareID, DeviceID, DeviceClass, LocationInfo, InfName)
 
     $pendingUpdates = @()
     $wuaStatus = 'ok'
@@ -84,7 +352,13 @@ ipcMain.handle('scan-pc-drivers', async () => {
     try {
       $session = New-Object -ComObject Microsoft.Update.Session
       $searcher = $session.CreateUpdateSearcher()
-      $searchResult = $searcher.Search("IsInstalled=0 and Type='Driver'")
+      try {
+        $searcher.Online = $true
+        $searchResult = $searcher.Search("IsInstalled=0 and Type='Driver'")
+      } catch {
+        $searcher.Online = $false
+        $searchResult = $searcher.Search("IsInstalled=0 and Type='Driver'")
+      }
       foreach ($u in $searchResult.Updates) {
         $hwId = ''
         try { $hwId = [string]$u.DriverHardwareID } catch {}
@@ -123,6 +397,7 @@ ipcMain.handle('scan-pc-drivers', async () => {
     $payload = @{
       hostname = $env:COMPUTERNAME
       os = $os
+      osBuildNumber = $buildNum
       cpu = $cpu
       memoryGb = $mem
       gpu = $gpu
@@ -136,7 +411,7 @@ ipcMain.handle('scan-pc-drivers', async () => {
     $payload | ConvertTo-Json -Depth 4 -Compress
   `;
 
-  return new Promise((resolve, reject) => {
+  const wmiPayload = await new Promise((resolve, reject) => {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
@@ -150,12 +425,29 @@ ipcMain.handle('scan-pc-drivers', async () => {
           const clean = (stdout || '').trim().replace(/^\uFEFF/, '');
           const data = JSON.parse(clean);
           resolve(data);
-        } catch (parseErr) {
+        } catch {
           reject(new Error('Failed to parse Windows WMI/WUA driver inventory output.'));
         }
       }
     );
   });
+
+  // Run live Microsoft Update Catalog check across unique Hardware IDs
+  const driversList = Array.isArray(wmiPayload.drivers) ? wmiPayload.drivers : [];
+  const osBuildNum = Number(wmiPayload.osBuildNumber) || 22631;
+  let catalogResult = { matches: [], status: 'unavailable', checkedCount: 0 };
+  try {
+    catalogResult = await queryMicrosoftUpdateCatalog(driversList, osBuildNum);
+  } catch {
+    catalogResult = { matches: [], status: 'unavailable', checkedCount: 0 };
+  }
+
+  return {
+    ...wmiPayload,
+    catalogMatches: catalogResult.matches,
+    catalogStatus: catalogResult.status,
+    catalogCheckedCount: catalogResult.checkedCount,
+  };
 });
 
 function emitPatchProgress(evt) {
@@ -188,7 +480,7 @@ function parseLogLineToEvent(line) {
   };
 }
 
-// 2. Real UAC-Elevated Windows Update Driver Downloader & Installer
+// 2. Real Dual-Engine UAC-Elevated Driver Downloader & Installer (WUA + MS Catalog CAB/pnputil)
 ipcMain.handle('install-windows-drivers', async (_event, params) => {
   if (process.platform !== 'win32') {
     return {
@@ -199,28 +491,136 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
     };
   }
 
-  const rawIds = Array.isArray(params?.updateIds) ? params.updateIds : [];
-  const updateIds = rawIds.filter((id) => typeof id === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(id));
+  const rawTargets = Array.isArray(params?.targets) ? params.targets : [];
+  const targets = rawTargets.filter(
+    (t) =>
+      t &&
+      typeof t.updateId === 'string' &&
+      /^[a-zA-Z0-9-]{8,64}$/.test(t.updateId) &&
+      (t.source === 'windows_update' || t.source === 'ms_catalog')
+  );
   const createRestorePoint = Boolean(params?.createRestorePoint);
 
-  if (updateIds.length === 0) {
+  if (targets.length === 0) {
     return {
       success: false,
       results: [],
       logs: [],
-      error: 'No valid Windows Update driver IDs were provided.',
+      error: 'No valid Windows Update or Microsoft Catalog driver IDs were provided.',
     };
   }
 
-  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-wua-'));
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-drv-'));
+  const cabsDir = path.join(jobDir, 'cabs');
+  fs.mkdirSync(cabsDir, { recursive: true });
+
   const configPath = path.join(jobDir, 'config.json');
   const logPath = path.join(jobDir, 'status.log');
   const resultPath = path.join(jobDir, 'result.json');
   const scriptPath = path.join(jobDir, 'install-drivers.ps1');
 
+  const preLogs = [];
+  const cabPackages = [];
+  const cabFailures = [];
+  const wuaIds = targets.filter((t) => t.source === 'windows_update').map((t) => t.updateId);
+  const catalogTargets = targets.filter((t) => t.source === 'ms_catalog');
+
+  // Pre-download Microsoft Update Catalog .cab packages into %TEMP% before requesting UAC
+  if (catalogTargets.length > 0) {
+    emitPatchProgress({
+      type: 'step',
+      target: 'CATALOG',
+      status: 'running',
+      message: `Resolving direct Microsoft Update Catalog .cab URLs for ${catalogTargets.length} driver(s)...`,
+    });
+
+    for (const ct of catalogTargets) {
+      try {
+        emitPatchProgress({
+          type: 'node',
+          target: ct.updateId,
+          status: 'downloading',
+          message: `Resolving .cab URL for ${ct.name}...`,
+        });
+
+        const cabUrls = await resolveCatalogCabUrls(ct.updateId);
+        if (cabUrls.length === 0) {
+          const msg = `No direct .cab archive found in Microsoft Update Catalog for ${ct.name}. Use OEM Portal or MS Catalog link.`;
+          preLogs.push(msg);
+          cabFailures.push({
+            updateId: ct.updateId,
+            title: ct.name,
+            resultCode: 4,
+            hresult: '',
+            rebootRequired: false,
+            status: 'failed',
+            message: msg,
+          });
+          emitPatchProgress({ type: 'node', target: ct.updateId, status: 'failed', message: msg });
+          continue;
+        }
+
+        const cabUrl = cabUrls[0];
+        const cabFile = path.join(cabsDir, `${ct.updateId}.cab`);
+        emitPatchProgress({
+          type: 'node',
+          target: ct.updateId,
+          status: 'downloading',
+          message: `Downloading Microsoft-signed .cab for ${ct.name}...`,
+        });
+
+        const dlRes = await fetch(cabUrl, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+        });
+        if (!dlRes.ok || !dlRes.body) {
+          throw new Error(`HTTP ${dlRes.status} downloading ${cabUrl}`);
+        }
+
+        await pipeline(Readable.fromWeb(dlRes.body), fs.createWriteStream(cabFile));
+        const sizeMb = (fs.statSync(cabFile).size / (1024 * 1024)).toFixed(1);
+        const dlMsg = `Downloaded ${ct.name} (${sizeMb} MB .cab).`;
+        preLogs.push(dlMsg);
+        emitPatchProgress({ type: 'log', message: dlMsg });
+
+        cabPackages.push({
+          updateId: ct.updateId,
+          title: ct.name,
+          cabPath: cabFile,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : `Failed to download .cab for ${ct.name}`;
+        preLogs.push(msg);
+        cabFailures.push({
+          updateId: ct.updateId,
+          title: ct.name,
+          resultCode: 4,
+          hresult: '',
+          rebootRequired: false,
+          status: 'failed',
+          message: msg,
+        });
+        emitPatchProgress({ type: 'node', target: ct.updateId, status: 'failed', message: msg });
+      }
+    }
+  }
+
+  if (wuaIds.length === 0 && cabPackages.length === 0) {
+    try {
+      fs.rmSync(jobDir, { recursive: true, force: true });
+    } catch {
+      // Ignore
+    }
+    return {
+      success: false,
+      results: cabFailures,
+      logs: preLogs,
+      error: cabFailures[0]?.message || 'No downloadable driver packages were available.',
+    };
+  }
+
   fs.writeFileSync(
     configPath,
-    JSON.stringify({ updateIds, createRestorePoint }, null, 2),
+    JSON.stringify({ wuaIds, cabPackages, createRestorePoint }, null, 2),
     'utf8'
   );
   fs.writeFileSync(logPath, '', 'utf8');
@@ -238,7 +638,8 @@ function Write-JobLog([string]$msg) {
 }
 
 $cfg = Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$targetIds = @($cfg.updateIds)
+$wuaIds = @($cfg.wuaIds)
+$cabPackages = @($cfg.cabPackages)
 $doRestore = [bool]$cfg.createRestorePoint
 
 $restoreStatus = 'skipped'
@@ -273,107 +674,127 @@ try {
     Write-JobLog "STEP|RESTORE|skipped|$restoreMsg"
   }
 
-  Write-JobLog "STEP|CATALOG|running|Querying Windows Update Agent (WUA) & verifying packages..."
-  $session = New-Object -ComObject Microsoft.Update.Session
-  $searcher = $session.CreateUpdateSearcher()
-  $searchResult = $searcher.Search("IsInstalled=0 and Type='Driver'")
+  # Phase A: Install Windows Update Agent (WUA) packages if requested
+  if ($wuaIds.Count -gt 0) {
+    Write-JobLog "STEP|CATALOG|running|Authenticating Windows Update Agent (WUA) packages..."
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $searcher = $session.CreateUpdateSearcher()
+    try { $searcher.Online = $true } catch {}
+    $searchResult = $searcher.Search("IsInstalled=0 and Type='Driver'")
 
-  $matched = @()
-  foreach ($u in $searchResult.Updates) {
-    $uid = [string]$u.Identity.UpdateID
-    if ($targetIds -contains $uid) {
-      if (-not $u.EulaAccepted) {
-        try { $u.AcceptEula() } catch {}
+    $matched = @()
+    foreach ($u in $searchResult.Updates) {
+      $uid = [string]$u.Identity.UpdateID
+      if ($wuaIds -contains $uid) {
+        if (-not $u.EulaAccepted) { try { $u.AcceptEula() } catch {} }
+        $matched += $u
       }
-      $matched += $u
+    }
+
+    if ($matched.Count -eq 0) {
+      Write-JobLog "STEP|CATALOG|failed|Windows Update returned 0 matching pending packages."
+      if ($cabPackages.Count -eq 0) {
+        $overallSuccess = $false
+        $fatalError = 'Windows Update returned 0 matching pending packages.'
+      }
+    } else {
+      Write-JobLog "STEP|CATALOG|done|Authenticated $($matched.Count) Windows Update package(s)."
+      Write-JobLog "STEP|PNPUTIL|running|Downloading & installing WUA driver packages..."
+
+      foreach ($u in $matched) {
+        $uid = [string]$u.Identity.UpdateID
+        $title = [string]$u.Title
+        Write-JobLog "NODE|$uid|downloading|Downloading $title..."
+
+        $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+        [void]$coll.Add($u)
+        $downloader = $session.CreateUpdateDownloader()
+        $downloader.Updates = $coll
+        $dlRes = $downloader.Download()
+        $dlCode = [int]$dlRes.ResultCode
+
+        if ($dlCode -ne 2 -and $dlCode -ne 3) {
+          $overallSuccess = $false
+          $msg = "Download failed for $title (ResultCode=$dlCode)"
+          Write-JobLog "NODE|$uid|failed|$msg"
+          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $dlCode; hresult = ''; rebootRequired = $false; status = 'failed'; message = $msg }
+          continue
+        }
+
+        Write-JobLog "NODE|$uid|installing|Installing $title via Windows Update..."
+        $installer = $session.CreateUpdateInstaller()
+        $installer.Updates = $coll
+        $instRes = $installer.Install()
+        $instCode = [int]$instRes.ResultCode
+        $rebootReq = [bool]$instRes.RebootRequired
+        $uRes = $instRes.GetUpdateResult(0)
+        $hrHex = ('0x{0:X8}' -f ($uRes.HResult -band 0xFFFFFFFF))
+
+        if ($instCode -eq 2 -or $instCode -eq 3) {
+          if ($rebootReq) { $anyReboot = $true }
+          $nodeStatus = if ($rebootReq) { 'reboot_required' } else { 'done' }
+          $msg = if ($rebootReq) { "Installed $title (Reboot required)." } else { "Installed $title successfully." }
+          Write-JobLog "NODE|$uid|$nodeStatus|$msg"
+          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $instCode; hresult = $hrHex; rebootRequired = $rebootReq; status = $nodeStatus; message = $msg }
+        } else {
+          $overallSuccess = $false
+          $msg = "Install failed for $title (ResultCode=$instCode, HResult=$hrHex)"
+          Write-JobLog "NODE|$uid|failed|$msg"
+          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $instCode; hresult = $hrHex; rebootRequired = $false; status = 'failed'; message = $msg }
+        }
+      }
     }
   }
 
-  if ($matched.Count -eq 0) {
-    Write-JobLog "STEP|CATALOG|failed|No matching pending Windows Update driver packages were found."
-    $overallSuccess = $false
-    $fatalError = 'Windows Update returned 0 matching pending driver packages. Re-scan to refresh available updates.'
-  } else {
-    Write-JobLog "STEP|CATALOG|done|Verified $($matched.Count) pending Windows Update driver package(s)."
-    Write-JobLog "STEP|PNPUTIL|running|Downloading & installing signed drivers via Windows Update..."
+  # Phase B: Extract and install Microsoft Update Catalog .CAB packages via expand.exe + pnputil.exe
+  if ($cabPackages.Count -gt 0) {
+    Write-JobLog "STEP|CATALOG|done|Verified $($cabPackages.Count) downloaded Microsoft Catalog .cab package(s)."
+    Write-JobLog "STEP|PNPUTIL|running|Extracting .cab archives & installing .inf drivers via pnputil.exe..."
 
-    foreach ($u in $matched) {
-      $uid = [string]$u.Identity.UpdateID
-      $title = [string]$u.Title
-      Write-JobLog "NODE|$uid|downloading|Downloading $title..."
+    foreach ($pkg in $cabPackages) {
+      $uid = [string]$pkg.updateId
+      $title = [string]$pkg.title
+      $cabFile = [string]$pkg.cabPath
+      $extractDir = Join-Path $jobDir ("ext_" + $uid)
+      New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
 
-      $coll = New-Object -ComObject Microsoft.Update.UpdateColl
-      [void]$coll.Add($u)
+      Write-JobLog "NODE|$uid|installing|Extracting .cab & running pnputil.exe /add-driver *.inf /subdirs /install..."
+      & expand.exe -F:* $cabFile $extractDir | Out-Null
 
-      $downloader = $session.CreateUpdateDownloader()
-      $downloader.Updates = $coll
-      $dlRes = $downloader.Download()
-      $dlCode = [int]$dlRes.ResultCode
-
-      if ($dlCode -ne 2 -and $dlCode -ne 3) {
+      $infFiles = @(Get-ChildItem -Path $extractDir -Filter '*.inf' -Recurse)
+      if ($infFiles.Count -eq 0) {
         $overallSuccess = $false
-        $msg = "Download failed for $title (WUA ResultCode=$dlCode)"
+        $msg = "No .inf setup files found inside downloaded archive for $title."
         Write-JobLog "NODE|$uid|failed|$msg"
-        $outcomes += [PSCustomObject]@{
-          updateId = $uid
-          title = $title
-          resultCode = $dlCode
-          hresult = ''
-          rebootRequired = $false
-          status = 'failed'
-          message = $msg
-        }
+        $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 4; hresult = ''; rebootRequired = $false; status = 'failed'; message = $msg }
         continue
       }
 
-      Write-JobLog "NODE|$uid|installing|Installing $title into Windows Driver Store..."
-      $installer = $session.CreateUpdateInstaller()
-      $installer.Updates = $coll
-      $instRes = $installer.Install()
-      $instCode = [int]$instRes.ResultCode
-      $rebootReq = [bool]$instRes.RebootRequired
-      $uRes = $instRes.GetUpdateResult(0)
-      $hrHex = ('0x{0:X8}' -f ($uRes.HResult -band 0xFFFFFFFF))
+      $pnpOut = & pnputil.exe /add-driver "$extractDir\\*.inf" /subdirs /install 2>&1 | Out-String
+      $pnpCode = $LASTEXITCODE
 
-      if ($instCode -eq 2 -or $instCode -eq 3) {
+      if ($pnpCode -eq 0 -or $pnpCode -eq 3010) {
+        $rebootReq = ($pnpCode -eq 3010)
         if ($rebootReq) { $anyReboot = $true }
         $nodeStatus = if ($rebootReq) { 'reboot_required' } else { 'done' }
-        $msg = if ($rebootReq) {
-          "Installed $title (Reboot required to complete activation)."
-        } else {
-          "Installed $title successfully (ResultCode=$instCode)."
-        }
+        $msg = if ($rebootReq) { "pnputil.exe installed $title (Reboot required)." } else { "pnputil.exe installed $title (ExitCode=0)." }
         Write-JobLog "NODE|$uid|$nodeStatus|$msg"
-        $outcomes += [PSCustomObject]@{
-          updateId = $uid
-          title = $title
-          resultCode = $instCode
-          hresult = $hrHex
-          rebootRequired = $rebootReq
-          status = $nodeStatus
-          message = $msg
-        }
+        $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $rebootReq; status = $nodeStatus; message = $msg }
       } else {
         $overallSuccess = $false
-        $msg = "Install failed for $title (ResultCode=$instCode, HResult=$hrHex)"
+        $cleanOut = ($pnpOut -replace '\s+', ' ').Trim()
+        if ($cleanOut.Length -gt 220) { $cleanOut = $cleanOut.Substring(0, 220) + '...' }
+        $msg = "pnputil.exe exited with code $pnpCode for $title ($cleanOut)"
         Write-JobLog "NODE|$uid|failed|$msg"
-        $outcomes += [PSCustomObject]@{
-          updateId = $uid
-          title = $title
-          resultCode = $instCode
-          hresult = $hrHex
-          rebootRequired = $false
-          status = 'failed'
-          message = $msg
-        }
+        $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $false; status = 'failed'; message = $msg }
       }
     }
+  }
 
-    if ($overallSuccess) {
-      Write-JobLog "STEP|PNPUTIL|done|Windows Update driver installation completed."
-    } else {
-      Write-JobLog "STEP|PNPUTIL|failed|One or more drivers failed to install."
-    }
+  if ($overallSuccess) {
+    Write-JobLog "STEP|PNPUTIL|done|Elevated Windows driver installation completed."
+  } else {
+    Write-JobLog "STEP|PNPUTIL|failed|One or more driver installations did not complete."
   }
 } catch {
   $overallSuccess = $false
@@ -396,7 +817,7 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   fs.writeFileSync(scriptPath, elevatedScript, 'utf8');
 
   let lastLineCount = 0;
-  const collectedLogs = [];
+  const collectedLogs = [...preLogs];
 
   const pollLog = () => {
     try {
@@ -447,6 +868,8 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
         if (resultData) {
           resolve({
             ...resultData,
+            results: [...(resultData.results || []), ...cabFailures],
+            success: Boolean(resultData.success && cabFailures.length === 0),
             logs: collectedLogs,
           });
           return;
@@ -457,7 +880,7 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
         resolve({
           success: false,
           canceledByUser: canceled,
-          results: [],
+          results: cabFailures,
           logs: collectedLogs,
           error: canceled
             ? 'Administrator permission (UAC) was declined. No drivers were modified.'
@@ -550,7 +973,7 @@ exit $code
         }
 
         resolve({
-          success: exitCode === 0 || exitCode === 3010, // 3010 = ERROR_SUCCESS_REBOOT_REQUIRED
+          success: exitCode === 0 || exitCode === 3010,
           infPath,
           output: pnpOutput || (exitCode === 0 ? 'Driver package added and installed via pnputil.exe.' : errText),
           error: exitCode === 0 || exitCode === 3010 ? undefined : pnpOutput || errText || `pnputil.exe exited with code ${exitCode}`,
