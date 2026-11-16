@@ -1,0 +1,6 @@
+{
+  "name": "PulseDriver - PC Driver Scanner & Update Hub",
+  "description": "Desktop PC driver scanner and update hub. Detects outdated hardware drivers, analyzes versions, and provides verified direct OEM and Windows update routes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
