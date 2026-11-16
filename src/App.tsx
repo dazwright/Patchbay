@@ -25,6 +25,7 @@ const INITIAL_PIPELINE: ExecutionPipelineState = {
   completed: false,
   step1Restore: 'pending',
   step2Catalog: 'pending',
+  stepSha256: 'pending',
   step3Pnputil: 'pending',
   nodes: [],
   logs: [],
@@ -79,10 +80,12 @@ export default function App() {
 
   const [selectedNodeId, setSelectedNodeId] = useState<string>(() => drivers[0]?.id || '');
   const [showUpToDate, setShowUpToDate] = useState(false);
+  const [expertMode, setExpertMode] = useState(true);
   const [autoRestoreArmed, setAutoRestoreArmed] = useState(true);
   const [isScanning, setIsScanning] = useState(isElectron);
+  const [isCheckingSdio, setIsCheckingSdio] = useState(isElectron);
   const [pipeline, setPipeline] = useState<ExecutionPipelineState>(INITIAL_PIPELINE);
-  const [modalState, setModalState] = useState<{ open: boolean; tab: 'rollback' | 'wmi' }>({
+  const [modalState, setModalState] = useState<{ open: boolean; tab: 'rollback' | 'wmi' | 'sdio' }>({
     open: false,
     tab: 'rollback',
   });
@@ -109,13 +112,18 @@ export default function App() {
       const parsedDrivers = parsePowerShellDriverExport(
         JSON.stringify(data.drivers || []),
         Array.isArray(data.pendingUpdates) ? data.pendingUpdates : [],
-        Array.isArray(data.catalogMatches) ? data.catalogMatches : []
+        Array.isArray(data.catalogMatches) ? data.catalogMatches : [],
+        data.sdioMatchesByDeviceKey || {},
+        data.sdioExpertByDeviceKey || {}
       );
       if (parsedDrivers.length > 0) {
         setDrivers(parsedDrivers);
         setSelectedNodeId((prev) =>
           parsedDrivers.some((d) => d.id === prev) ? prev : parsedDrivers[0].id
         );
+      }
+      if (data.sdioStatus) {
+        setExpertMode(data.sdioStatus.expertMode);
       }
       setSpecs((prev) => ({
         ...prev,
@@ -127,11 +135,15 @@ export default function App() {
         motherboard: data.motherboard || prev.motherboard,
         biosVersion: data.bios || prev.biosVersion,
         lastScanDate: new Date().toLocaleTimeString('en-US', { hour12: false }),
-        importedCustomFile: `Native WMI + WUA + Catalog (${data.hostname || 'HOST'})`,
+        importedCustomFile: `Native WMI + WUA + Catalog${data.sdioScanRan ? ' + SDIO' : ''} (${data.hostname || 'HOST'})`,
         wuaStatus: data.wuaStatus || 'ok',
         wuaError: data.wuaError || undefined,
         catalogStatus: data.catalogStatus || 'ok',
         catalogCheckedCount: data.catalogCheckedCount || 0,
+        sdioStatus: data.sdioStatus,
+        sdioScanRan: Boolean(data.sdioScanRan),
+        sdioMatchedCount: data.sdioMatchedCount || 0,
+        sdioUpdateCount: data.sdioUpdateCount || 0,
       }));
       return parsedDrivers.length > 0;
     } catch (err) {
@@ -146,16 +158,46 @@ export default function App() {
     }
   }, []);
 
-  // Auto-probe native WMI + Windows Update Agent on Electron .exe startup
-  useEffect(() => {
-    if (isElectron) {
-      runNativeElectronScan();
+  const runAutoSdioCheck = useCallback(async () => {
+    if (!window.electronAPI?.isElectron || !window.electronAPI?.autoCheckSdio) return;
+    setIsCheckingSdio(true);
+    try {
+      const sdioRes = await window.electronAPI.autoCheckSdio();
+      if (sdioRes.status) {
+        setSpecs((prev) => ({
+          ...prev,
+          sdioStatus: sdioRes.status,
+        }));
+      }
+      if (sdioRes.success && sdioRes.newPacksFound) {
+        await runNativeElectronScan();
+      }
+    } catch {
+      // Non-fatal if offline or tracker unreachable
+    } finally {
+      setIsCheckingSdio(false);
     }
-  }, [isElectron, runNativeElectronScan]);
+  }, [runNativeElectronScan]);
+
+  // Auto-probe native WMI + WUA + Catalog, and automatically check for new SDIO packs on load
+  useEffect(() => {
+    if (!isElectron) return;
+    let cancelled = false;
+    (async () => {
+      await runNativeElectronScan();
+      if (!cancelled) {
+        await runAutoSdioCheck();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isElectron, runNativeElectronScan, runAutoSdioCheck]);
 
   const handleRescanBus = async () => {
     if (isElectron) {
       await runNativeElectronScan();
+      await runAutoSdioCheck();
       return;
     }
 
@@ -200,7 +242,7 @@ export default function App() {
       name: n.name,
       busLane: n.busLane,
       infFile: n.infFile,
-      wuaUpdateId: n.wuaUpdateId || n.catalogUpdateId,
+      wuaUpdateId: n.wuaUpdateId || n.catalogUpdateId || (n.installSource === 'sdio_pack' ? n.id : undefined),
       status: 'pending',
       downloadUrl: n.downloadUrl,
       wingetCommand: n.wingetCommand,
@@ -214,6 +256,7 @@ export default function App() {
         isPreviewBlocked: true,
         step1Restore: 'skipped',
         step2Catalog: 'failed',
+        stepSha256: 'skipped',
         step3Pnputil: 'failed',
         nodes: queue.map((n) => ({
           ...n,
@@ -222,18 +265,27 @@ export default function App() {
         })),
         logs: [
           'Browser preview sandbox detected.',
-          'Browsers cannot invoke Checkpoint-Computer, Windows Update Agent, or pnputil.exe.',
+          'Browsers cannot invoke Checkpoint-Computer, Windows Update Agent, SDIO, or pnputil.exe.',
           'Run PatchBay-Setup-1.0.0.exe or PatchBay-Portable-1.0.0.exe on Windows to patch real drivers.',
         ],
         error:
-          'Live driver installation cannot run in a web browser sandbox. Download and run the Windows PatchBay .exe so Windows Update Agent and pnputil.exe can request Administrator (UAC) permission.',
+          'Live driver installation cannot run in a web browser sandbox. Download and run the Windows PatchBay .exe so Windows Update Agent, SDIO, and pnputil.exe can request Administrator (UAC) permission.',
       });
       return;
     }
 
     const installTargets: InstallTargetSpec[] = [];
     targetNodes.forEach((n) => {
-      if (n.wuaUpdateId) {
+      if (n.installSource === 'sdio_pack' && n.sdioBestMatch) {
+        installTargets.push({
+          id: n.id,
+          name: n.name,
+          source: 'sdio_pack',
+          updateId: n.id,
+          packName: n.sdioBestMatch.packName,
+          infPath: n.sdioBestMatch.infPath,
+        });
+      } else if (n.wuaUpdateId) {
         installTargets.push({
           id: n.id,
           name: n.name,
@@ -256,18 +308,19 @@ export default function App() {
         completed: true,
         step1Restore: 'skipped',
         step2Catalog: 'failed',
+        stepSha256: 'skipped',
         step3Pnputil: 'failed',
         nodes: queue.map((n) => ({
           ...n,
           status: 'failed',
-          errorMessage: 'Not a Windows Update / MS Catalog package — use Install .INF or OEM Portal',
+          errorMessage: 'Not a Windows Update / MS Catalog / SDIO package — use Install .INF or OEM Portal',
         })),
         logs: [
-          'Selected driver(s) do not have a Windows Update or Microsoft Catalog package ID.',
+          'Selected driver(s) do not have a Windows Update, Microsoft Catalog, or SDIO DriverPack target.',
           'Use "Install .INF" to deploy an extracted OEM driver package via pnputil.exe, or open OEM Portal.',
         ],
         error:
-          'No Windows Update or Microsoft Update Catalog package IDs were found for the selected driver(s).',
+          'No Windows Update, Microsoft Update Catalog, or SDIO DriverPack targets were found for the selected driver(s).',
       });
       return;
     }
@@ -277,6 +330,7 @@ export default function App() {
       completed: false,
       step1Restore: autoRestoreArmed ? 'running' : 'skipped',
       step2Catalog: 'pending',
+      stepSha256: 'pending',
       step3Pnputil: 'pending',
       nodes: queue,
       logs: [
@@ -289,6 +343,7 @@ export default function App() {
         const nextLogs = evt.message ? [...prev.logs, evt.message] : prev.logs;
         let step1Restore = prev.step1Restore;
         let step2Catalog = prev.step2Catalog;
+        let stepSha256 = prev.stepSha256;
         let step3Pnputil = prev.step3Pnputil;
         let nodes = prev.nodes;
 
@@ -297,6 +352,8 @@ export default function App() {
             step1Restore = evt.status as ExecutionPipelineState['step1Restore'];
           } else if (evt.target === 'CATALOG') {
             step2Catalog = evt.status as ExecutionPipelineState['step2Catalog'];
+          } else if (evt.target === 'SHA256') {
+            stepSha256 = evt.status as ExecutionPipelineState['stepSha256'];
           } else if (evt.target === 'PNPUTIL') {
             step3Pnputil = evt.status as ExecutionPipelineState['step3Pnputil'];
           }
@@ -316,6 +373,7 @@ export default function App() {
           ...prev,
           step1Restore,
           step2Catalog,
+          stepSha256,
           step3Pnputil,
           nodes,
           logs: nextLogs,
@@ -333,6 +391,10 @@ export default function App() {
 
       const outcomeByUpdateId = new Map(
         (result.results || []).map((r) => [r.updateId, r])
+      );
+      const anyShaOutcomes = (result.results || []).some((r) => Boolean(r.sha256));
+      const anyShaFailure = (result.results || []).some(
+        (r) => r.status === 'failed' && /sha-256|hashmismatch/i.test(r.message)
       );
 
       setPipeline((prev) => ({
@@ -352,6 +414,16 @@ export default function App() {
             : result.canceledByUser || !result.success
             ? 'failed'
             : prev.step2Catalog,
+        stepSha256:
+          prev.stepSha256 === 'done' || prev.stepSha256 === 'failed'
+            ? prev.stepSha256
+            : anyShaFailure
+            ? 'failed'
+            : anyShaOutcomes
+            ? 'done'
+            : result.canceledByUser
+            ? 'failed'
+            : 'skipped',
         step3Pnputil:
           result.success
             ? 'done'
@@ -374,6 +446,7 @@ export default function App() {
           return {
             ...n,
             status: outcome.status,
+            sha256: outcome.sha256 || n.sha256,
             errorMessage: outcome.status === 'failed' ? outcome.message : undefined,
           };
         }),
@@ -383,9 +456,52 @@ export default function App() {
             : [...prev.logs, result.error || 'Operation finished.'],
       }));
 
-      // Re-scan actual Windows WMI + WUA state if any driver succeeded
+      // Persist observed SHA-256 verification / mismatch status onto driver entries
+      const hashOverrideByUpdateId = new Map<
+        string,
+        { hashStatus: 'verified' | 'mismatch'; sha256?: string; reason?: string }
+      >();
+      (result.results || []).forEach((r) => {
+        const isHashErr =
+          r.status === 'failed' &&
+          /sha-256|mismatch|hashmismatch|corrupted|magic header/i.test(r.message || '');
+        if (isHashErr) {
+          hashOverrideByUpdateId.set(r.updateId, {
+            hashStatus: 'mismatch',
+            sha256: r.sha256,
+            reason: r.message,
+          });
+        } else if ((r.status === 'done' || r.status === 'reboot_required') && r.sha256) {
+          hashOverrideByUpdateId.set(r.updateId, {
+            hashStatus: 'verified',
+            sha256: r.sha256,
+          });
+        }
+      });
+
+      const applyHashOverrides = (list: DriverItem[]) =>
+        list.map((d) => {
+          const matchKey = d.wuaUpdateId || d.catalogUpdateId || (d.installSource === 'sdio_pack' ? d.id : '');
+          const ov = matchKey ? hashOverrideByUpdateId.get(matchKey) : undefined;
+          if (!ov) return d;
+          return {
+            ...d,
+            sha256: ov.sha256 || d.sha256,
+            hashStatus: ov.hashStatus,
+            hashWarningReason: ov.reason,
+          };
+        });
+
+      if (hashOverrideByUpdateId.size > 0) {
+        setDrivers((prev) => applyHashOverrides(prev));
+      }
+
+      // Re-scan actual Windows WMI + WUA state if any driver succeeded, while preserving any mismatch flags on unpatched drivers
       if (result.results.some((r) => r.status === 'done' || r.status === 'reboot_required')) {
         await runNativeElectronScan();
+        if (hashOverrideByUpdateId.size > 0) {
+          setDrivers((prev) => applyHashOverrides(prev));
+        }
       }
     } catch (err) {
       unsubscribe();
@@ -393,6 +509,7 @@ export default function App() {
       setPipeline((prev) => ({
         ...prev,
         completed: true,
+        stepSha256: prev.stepSha256 === 'running' ? 'failed' : prev.stepSha256,
         step3Pnputil: 'failed',
         error: msg,
         nodes: prev.nodes.map((n) => ({ ...n, status: 'failed', errorMessage: msg })),
@@ -409,11 +526,13 @@ export default function App() {
     }
 
     const fileName = res.infPath ? res.infPath.split(/[/\\]/).pop() || 'driver.inf' : 'driver.inf';
+    const shaFailed = Boolean(res.error && /sha-256/i.test(res.error));
     setPipeline({
       active: true,
       completed: true,
       step1Restore: 'skipped',
       step2Catalog: 'done',
+      stepSha256: res.canceledByUser ? 'failed' : shaFailed ? 'failed' : res.sha256 ? 'done' : 'skipped',
       step3Pnputil: res.success ? 'done' : 'failed',
       error: res.error,
       nodes: [
@@ -424,11 +543,13 @@ export default function App() {
           infFile: fileName,
           status: res.success ? 'done' : 'failed',
           downloadUrl: '',
+          sha256: res.sha256,
           errorMessage: res.error,
         },
       ],
       logs: [
         `Selected INF: ${res.infPath || fileName}`,
+        ...(res.sha256 ? [`Pre-UAC & Elevated SHA-256 Digest: ${res.sha256}`] : []),
         'Command: pnputil.exe /add-driver "<file>" /install (UAC Elevated)',
         res.output || res.error || 'Completed.',
       ],
@@ -489,6 +610,15 @@ export default function App() {
     setSelectedNodeId(targetId);
   };
 
+  const handleToggleExpertMode = async () => {
+    const next = !expertMode;
+    setExpertMode(next);
+    if (isElectron && window.electronAPI?.setSdioExpertMode) {
+      const updated = await window.electronAPI.setSdioExpertMode(next);
+      setSpecs((prev) => ({ ...prev, sdioStatus: updated }));
+    }
+  };
+
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#070D14] text-slate-100 font-sans">
       {/* Top Telemetry Header Bar */}
@@ -497,8 +627,12 @@ export default function App() {
         outdatedCount={outdatedNodes.length}
         stagedCount={stagedNodes.length}
         isScanning={isScanning}
+        isCheckingSdio={isCheckingSdio}
         isExecuting={isExecuting}
         isElectron={isElectron}
+        expertMode={expertMode}
+        onToggleExpertMode={handleToggleExpertMode}
+        onOpenSdioModal={() => setModalState({ open: true, tab: 'sdio' })}
         onPatchAll={handlePatchAll}
         onRescan={handleRescanBus}
       />
@@ -526,6 +660,8 @@ export default function App() {
           onToggleAutoRestore={() => setAutoRestoreArmed((prev) => !prev)}
           onOpenWmiModal={() => setModalState({ open: true, tab: 'wmi' })}
           isScanning={isScanning}
+          isCheckingSdio={isCheckingSdio}
+          expertMode={expertMode}
         />
 
         {/* Right Pane: Fixed CAD Driver Inspector Drawer / Live Execution Console (35% width) */}
@@ -536,7 +672,7 @@ export default function App() {
               drivers[0] || {
                 id: 'placeholder',
                 name: 'Scanning Hardware...',
-                busLane: 'WMI · WUA',
+                busLane: 'WMI · WUA · SDIO',
                 category: 'system',
                 manufacturer: 'Windows',
                 hardwareId: 'Pending WMI enumeration',
@@ -553,31 +689,39 @@ export default function App() {
                 whqlCertified: true,
                 fileSize: '—',
                 releaseType: 'WHQL Certified',
-                releaseNotes: ['Querying local Windows Driver Store and Windows Update Agent...'],
+                releaseNotes: ['Querying local Windows Driver Store, Windows Update Agent, and SDIO indexes...'],
                 downloadUrl: '',
                 microsoftCatalogUrl: '',
               }
             }
             allDrivers={drivers}
             isElectron={isElectron}
+            expertMode={expertMode}
+            sdioStatus={specs.sdioStatus}
+            sdioScanRan={specs.sdioScanRan}
             pipeline={pipeline}
             onPatchSingle={handlePatchSingle}
             onInstallLocalInf={handleInstallLocalInf}
             onSelectDriver={handleSelectLinkedDriver}
             onOpenRollbackModal={() => setModalState({ open: true, tab: 'rollback' })}
+            onOpenSdioModal={() => setModalState({ open: true, tab: 'sdio' })}
             onClosePipeline={() => setPipeline(INITIAL_PIPELINE)}
           />
         )}
       </main>
 
-      {/* Rollback INF & WMI Source Modal */}
-      {modalState.open && selectedNode && (
+      {/* Rollback INF, WMI Source & SDIO Packages Modal */}
+      {modalState.open && (selectedNode || drivers[0]) && (
         <RollbackAndWmiModal
           initialTab={modalState.tab}
-          node={selectedNode}
+          node={selectedNode || drivers[0]}
           isElectron={isElectron}
+          sdioStatus={specs.sdioStatus}
           onClose={() => setModalState((prev) => ({ ...prev, open: false }))}
           onImportWmiDrivers={handleImportWmiDrivers}
+          onSdioSynced={async () => {
+            await runNativeElectronScan();
+          }}
         />
       )}
 

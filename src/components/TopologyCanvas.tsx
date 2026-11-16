@@ -15,6 +15,8 @@ interface TopologyCanvasProps {
   onToggleAutoRestore: () => void;
   onOpenWmiModal: () => void;
   isScanning: boolean;
+  isCheckingSdio?: boolean;
+  expertMode: boolean;
 }
 
 interface BusTrace {
@@ -44,6 +46,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   onToggleAutoRestore,
   onOpenWmiModal,
   isScanning,
+  isCheckingSdio,
+  expertMode,
 }) => {
   const canvasRef = useRef<HTMLDivElement>(null);
   const hubRef = useRef<HTMLDivElement>(null);
@@ -452,11 +456,15 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                 }
               >
                 {isScanning
-                  ? 'QUERYING WMI, WUA & MS CATALOG...'
-                  : specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable'
+                  ? 'QUERYING WMI, WUA, CATALOG & SDIO...'
+                  : isCheckingSdio
+                  ? 'CHECKING FOR NEW SDIO PACKS...'
+                  : specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
                   ? 'UPDATE CATALOGS UNAVAILABLE'
                   : outdatedCount > 0
                   ? `${outdatedCount} ${outdatedCount === 1 ? 'Driver needs updates' : 'Drivers need updates'}`
+                  : specs.sdioScanRan
+                  ? `All Drivers up to date (Catalog + ${specs.sdioStatus?.indexCount || 0} SDIO idx)`
                   : specs.catalogCheckedCount
                   ? `All Drivers up to date (${specs.catalogCheckedCount} HWIDs checked)`
                   : 'All Drivers up to date'}
@@ -472,14 +480,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
               <Check className="w-5 h-5" />
             </div>
             <div className="font-mono text-xs font-semibold text-[#34D399] uppercase tracking-wider">
-              {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable'
+              {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
                 ? `Scanned ${drivers.length} Installed Drivers`
                 : `All ${drivers.length} Hardware Drivers Up To Date`}
             </div>
             <p className="text-xs text-slate-400 mt-1.5">
-              {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable'
-                ? `Neither Windows Update Agent nor Microsoft Update Catalog could be reached (${specs.wuaError || 'offline'}). Enable the filter below to inspect all ${drivers.length} local WMI drivers.`
-                : `Checked Windows Update Agent and ${specs.catalogCheckedCount || 0} Hardware IDs against Microsoft Update Catalog with 0 newer WHQL revisions found. Enable the filter above to inspect all installed drivers and bus links.`}
+              {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
+                ? `Neither Windows Update Agent nor Microsoft Update Catalog could be reached (${specs.wuaError || 'offline'}). Configure SDIO Packs or enable the filter below to inspect all ${drivers.length} local WMI drivers.`
+                : `Checked Windows Update Agent, ${specs.catalogCheckedCount || 0} Hardware IDs in MS Catalog${specs.sdioScanRan ? `, and ${specs.sdioStatus?.indexCount || 0} SDIO DriverPack indexes` : ''} with 0 newer revisions found. Enable the filter above to inspect all drivers.`}
             </p>
             <button
               type="button"
@@ -615,6 +623,25 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
 
                         <span className="text-[10px] text-slate-500 shrink-0">{node.infFile}</span>
                       </div>
+
+                      {expertMode && (
+                        <div className="mt-1.5 pt-1.5 border-t border-sky-500/10 flex items-center justify-between gap-2 font-mono text-[9px] text-slate-400">
+                          <span className="truncate">
+                            {node.sdioBestMatch
+                              ? node.sdioBestMatch.packName
+                              : node.sdioExpert?.candidates?.[0]?.packName || node.hardwareId}
+                          </span>
+                          <span className="shrink-0 text-[#38BDF8] uppercase">
+                            {node.installSource === 'sdio_pack'
+                              ? 'SDIO'
+                              : node.installSource === 'windows_update'
+                              ? 'WUA'
+                              : node.installSource === 'ms_catalog'
+                              ? 'CATALOG'
+                              : 'WMI'}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

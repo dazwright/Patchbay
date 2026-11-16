@@ -26,6 +26,60 @@ export interface CatalogDriverMatch {
   size: string;
 }
 
+export interface SdioDriverCandidate {
+  packName: string;
+  packCached: boolean;
+  infPath: string;
+  infName: string;
+  version: string;
+  date: string;
+  provider: string;
+  catalogFile: string;
+  displayName?: string;
+  matchedHwid: string;
+  matchTier: 'exact_hwid' | 'base_hwid' | 'compatible_id';
+  verCmp: number;
+}
+
+export interface SdioExpertDeviceInfo {
+  deviceStatus?: string;
+  scoreHex?: string;
+  signature?: string;
+  installedInfFull?: string;
+  allHardwareIds: string[];
+  compatibleIds: string[];
+  candidates: SdioDriverCandidate[];
+}
+
+export interface SdioStatus {
+  installed: boolean;
+  sdioDir: string | null;
+  exePath: string | null;
+  version: string | null;
+  expertMode: boolean;
+  indexCount: number;
+  packCount: number;
+  packFiles: string[];
+  indexesDir: string | null;
+  driversDir: string | null;
+  lastIndexSync: string | null;
+}
+
+export interface SdioSetupResult {
+  success: boolean;
+  canceledByUser?: boolean;
+  newPacksFound?: boolean;
+  updatedIndexFiles?: string[];
+  status: SdioStatus;
+  logs?: string[];
+  error?: string;
+}
+
+export interface SdioProgressEvent {
+  type: 'step' | 'log';
+  message: string;
+}
+
 export interface ElectronScanPayload {
   hostname?: string;
   os?: string;
@@ -42,6 +96,12 @@ export interface ElectronScanPayload {
   catalogMatches?: CatalogDriverMatch[];
   catalogStatus?: 'ok' | 'partial' | 'unavailable';
   catalogCheckedCount?: number;
+  sdioStatus?: SdioStatus;
+  sdioScanRan?: boolean;
+  sdioMatchesByDeviceKey?: Record<string, SdioDriverCandidate>;
+  sdioExpertByDeviceKey?: Record<string, SdioExpertDeviceInfo>;
+  sdioMatchedCount?: number;
+  sdioUpdateCount?: number;
 }
 
 export interface PatchProgressEvent {
@@ -54,8 +114,10 @@ export interface PatchProgressEvent {
 export interface InstallTargetSpec {
   id: string;
   name: string;
-  source: 'windows_update' | 'ms_catalog';
+  source: 'windows_update' | 'ms_catalog' | 'sdio_pack';
   updateId: string;
+  packName?: string;
+  infPath?: string;
 }
 
 export interface DriverInstallOutcome {
@@ -65,6 +127,7 @@ export interface DriverInstallOutcome {
   hresult?: string;
   rebootRequired: boolean;
   status: 'done' | 'reboot_required' | 'failed';
+  sha256?: string;
   message: string;
 }
 
@@ -83,6 +146,7 @@ export interface InstallInfResult {
   success: boolean;
   canceledByUser?: boolean;
   infPath?: string;
+  sha256?: string;
   output?: string;
   error?: string;
 }
@@ -97,6 +161,14 @@ export interface ElectronAPI {
   }) => Promise<InstallDriversResult>;
   installLocalInf: () => Promise<InstallInfResult>;
   onPatchProgress: (cb: (event: PatchProgressEvent) => void) => () => void;
+  getSdioStatus: () => Promise<SdioStatus>;
+  setupSdio: (opts?: { syncIndexes?: boolean }) => Promise<SdioSetupResult>;
+  syncSdioIndexes: () => Promise<SdioSetupResult>;
+  autoCheckSdio: () => Promise<SdioSetupResult>;
+  selectSdioFolder: () => Promise<SdioSetupResult>;
+  setSdioExpertMode: (enabled: boolean) => Promise<SdioStatus>;
+  launchSdioExpert: () => Promise<boolean>;
+  onSdioProgress: (cb: (event: SdioProgressEvent) => void) => () => void;
   openExternal: (url: string) => Promise<boolean>;
   openDeviceManager: () => Promise<boolean>;
   openSystemProtection: () => Promise<boolean>;

@@ -1,28 +1,70 @@
-import React, { useState } from 'react';
-import { X, RotateCcw, Terminal, Copy, Check, ExternalLink, Upload } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import {
+  X,
+  RotateCcw,
+  Terminal,
+  Copy,
+  Check,
+  ExternalLink,
+  Upload,
+  PackageCheck,
+  FolderOpen,
+  RefreshCw,
+  Loader2,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { DriverItem } from '../types/driver';
+import type { SdioStatus, SdioProgressEvent } from '../types/electron';
 import { parsePowerShellDriverExport } from '../services/hardwareScanner';
 import { downloadWindowsInstaller } from '../services/localAgent';
 
 interface RollbackAndWmiModalProps {
-  initialTab: 'rollback' | 'wmi';
+  initialTab: 'rollback' | 'wmi' | 'sdio';
   node: DriverItem;
   isElectron: boolean;
+  sdioStatus?: SdioStatus;
   onClose: () => void;
   onImportWmiDrivers: (drivers: DriverItem[], sourceLabel: string) => void;
+  onSdioSynced: () => Promise<void> | void;
 }
 
 export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
   initialTab,
   node,
   isElectron,
+  sdioStatus: initialSdioStatus,
   onClose,
   onImportWmiDrivers,
+  onSdioSynced,
 }) => {
-  const [tab, setTab] = useState<'rollback' | 'wmi'>(initialTab);
+  const [tab, setTab] = useState<'rollback' | 'wmi' | 'sdio'>(initialTab);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [rawJson, setRawJson] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  const [sdioStatus, setSdioStatus] = useState<SdioStatus | undefined>(initialSdioStatus);
+  const [sdioBusy, setSdioBusy] = useState(false);
+  const [sdioLogs, setSdioLogs] = useState<string[]>([]);
+  const [sdioError, setSdioError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSdioStatus(initialSdioStatus);
+  }, [initialSdioStatus]);
+
+  useEffect(() => {
+    if (!isElectron || !window.electronAPI?.getSdioStatus) return;
+    window.electronAPI.getSdioStatus().then(setSdioStatus).catch(() => {});
+  }, [isElectron, tab]);
+
+  useEffect(() => {
+    if (!isElectron || !window.electronAPI?.onSdioProgress) return;
+    const unsub = window.electronAPI.onSdioProgress((evt: SdioProgressEvent) => {
+      if (evt.message) {
+        setSdioLogs((prev) => [...prev.slice(-120), evt.message]);
+      }
+    });
+    return unsub;
+  }, [isElectron]);
 
   const rollbackCmd = `pnputil /enum-drivers | Select-String -Pattern "${node.infFile}" -Context 2,4`;
   const restorePointCmd = `Checkpoint-Computer -Description "PatchBay-Pre-${node.infFile}" -RestorePointType "APPLICATION_INSTALL"`;
@@ -61,6 +103,55 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
     reader.readAsText(file);
   };
 
+  const handleSetupOrSyncSdio = async (isInitialSetup: boolean) => {
+    if (!isElectron || !window.electronAPI) return;
+    setSdioBusy(true);
+    setSdioError(null);
+    setSdioLogs([
+      isInitialSetup
+        ? 'Starting official SDIO bootstrap & Expert Mode configuration...'
+        : 'Syncing latest SDIO DriverPack indexes...',
+    ]);
+    try {
+      const res = isInitialSetup
+        ? await window.electronAPI.setupSdio({ syncIndexes: true })
+        : await window.electronAPI.syncSdioIndexes();
+      setSdioStatus(res.status);
+      if (res.logs && res.logs.length > 0) {
+        setSdioLogs(res.logs.slice(-120));
+      }
+      if (!res.success && res.error) {
+        setSdioError(res.error);
+      } else {
+        setSdioLogs((prev) => [...prev, 'Re-scanning Windows hardware against synced SDIO DriverPack indexes...']);
+        await onSdioSynced();
+      }
+    } catch (err) {
+      setSdioError(err instanceof Error ? err.message : 'SDIO operation failed.');
+    } finally {
+      setSdioBusy(false);
+    }
+  };
+
+  const handleSelectSdioFolder = async () => {
+    if (!isElectron || !window.electronAPI?.selectSdioFolder) return;
+    setSdioError(null);
+    const res = await window.electronAPI.selectSdioFolder();
+    if (res.canceledByUser) return;
+    setSdioStatus(res.status);
+    if (!res.success && res.error) {
+      setSdioError(res.error);
+      return;
+    }
+    setSdioBusy(true);
+    setSdioLogs(['SDIO folder verified & Expert Mode enabled in sdio.cfg. Re-scanning hardware...']);
+    try {
+      await onSdioSynced();
+    } finally {
+      setSdioBusy(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#070D14]/85 backdrop-blur-sm"
@@ -72,10 +163,20 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
       >
         {/* Header */}
         <div className="px-5 py-3.5 bg-[#070D14] border-b border-sky-500/25 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-4 overflow-x-auto">
+            <button
+              onClick={() => setTab('sdio')}
+              className={`font-mono text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                tab === 'sdio'
+                  ? 'text-[#38BDF8] border-[#38BDF8]'
+                  : 'text-slate-400 border-transparent hover:text-slate-200'
+              }`}
+            >
+              SDIO PACKS &amp; EXPERT MODE
+            </button>
             <button
               onClick={() => setTab('rollback')}
-              className={`font-mono text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer ${
+              className={`font-mono text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'rollback'
                   ? 'text-[#38BDF8] border-[#38BDF8]'
                   : 'text-slate-400 border-transparent hover:text-slate-200'
@@ -85,7 +186,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
             </button>
             <button
               onClick={() => setTab('wmi')}
-              className={`font-mono text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer ${
+              className={`font-mono text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'wmi'
                   ? 'text-[#38BDF8] border-[#38BDF8]'
                   : 'text-slate-400 border-transparent hover:text-slate-200'
@@ -97,7 +198,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
 
           <button
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-white cursor-pointer"
+            className="p-1 text-slate-400 hover:text-white cursor-pointer shrink-0"
             aria-label="Close dialog"
           >
             <X className="w-4 h-4" />
@@ -105,8 +206,138 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
-          {tab === 'rollback' ? (
+        <div className="p-5 space-y-4 max-h-[78vh] overflow-y-auto">
+          {tab === 'sdio' ? (
+            <>
+              <div className="p-3.5 rounded bg-[#070D14] border border-sky-500/20 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-mono text-[11px] font-semibold text-[#38BDF8] flex items-center gap-1.5">
+                    <PackageCheck className="w-4 h-4" />
+                    <span>SNAPPY DRIVER INSTALLER ORIGIN (SDIO) ENGINE</span>
+                  </div>
+                  <span
+                    className={`font-mono text-[10px] font-semibold ${
+                      sdioStatus?.installed ? 'text-[#34D399]' : 'text-[#FBBF24]'
+                    }`}
+                  >
+                    {sdioStatus?.installed
+                      ? `INSTALLED (${sdioStatus.version || 'OK'})`
+                      : 'NOT INSTALLED'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Checks your hardware IDs against official <strong className="text-white">SDIO DriverPack indexes</strong> using{' '}
+                  <code className="font-mono text-[#38BDF8]">-expertmode</code>, catching newer third-party, OEM, chipset, audio, and GPU drivers that Windows Update does not advertise.
+                </p>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 font-mono text-[10px]">
+                  <div className="p-2 rounded bg-[#0A131F] border border-sky-500/15">
+                    <div className="text-slate-500">BINARY</div>
+                    <div className="text-slate-200 font-semibold mt-0.5">
+                      {sdioStatus?.version || 'Pending'}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded bg-[#0A131F] border border-sky-500/15">
+                    <div className="text-slate-500">INDEXES (.BIN)</div>
+                    <div className="text-[#38BDF8] font-semibold mt-0.5">
+                      {sdioStatus?.indexCount ?? 0}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded bg-[#0A131F] border border-sky-500/15">
+                    <div className="text-slate-500">CACHED (.7Z)</div>
+                    <div className="text-[#34D399] font-semibold mt-0.5">
+                      {sdioStatus?.packCount ?? 0}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded bg-[#0A131F] border border-sky-500/15">
+                    <div className="text-slate-500">SDIO.CFG</div>
+                    <div className="text-slate-200 font-semibold mt-0.5">
+                      {sdioStatus?.expertMode ? '-expertmode' : 'Standard'}
+                    </div>
+                  </div>
+                </div>
+
+                {sdioStatus?.sdioDir && (
+                  <div className="font-mono text-[10px] text-slate-400 truncate pt-1" title={sdioStatus.sdioDir}>
+                    PATH: {sdioStatus.sdioDir}
+                  </div>
+                )}
+              </div>
+
+              {!isElectron ? (
+                <div className="p-3.5 rounded bg-[#FBBF24]/10 border border-[#FBBF24]/40 text-xs text-amber-100 leading-relaxed">
+                  SDIO package checking, index syncing, and Expert Mode execution require the native Windows <code className="font-mono text-white">PatchBay .exe</code>. In the browser preview sandbox, external Windows binaries cannot run.
+                </div>
+              ) : (
+                <>
+                  {sdioError && (
+                    <div className="p-3 rounded bg-[#F43F5E]/10 border border-[#F43F5E]/40 text-xs text-rose-200">
+                      {sdioError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={sdioBusy}
+                      onClick={() => handleSetupOrSyncSdio(!sdioStatus?.installed)}
+                      className="px-3.5 py-2 rounded font-mono text-[11px] font-semibold bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {sdioBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {sdioStatus?.installed
+                          ? 'SYNC LATEST SDIO INDEXES & SCAN'
+                          : 'DOWNLOAD SDIO & FETCH INDEXES'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={sdioBusy}
+                      onClick={handleSelectSdioFolder}
+                      className="px-3 py-2 rounded font-mono text-[11px] font-medium bg-[#070D14] border border-sky-500/30 hover:border-[#38BDF8] text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-[#38BDF8]" />
+                      <span>USE EXISTING SDIO FOLDER</span>
+                    </button>
+
+                    {sdioStatus?.installed && (
+                      <button
+                        type="button"
+                        disabled={sdioBusy}
+                        onClick={() => window.electronAPI?.launchSdioExpert()}
+                        className="px-3 py-2 rounded font-mono text-[11px] font-medium bg-[#070D14] border border-emerald-500/35 hover:border-[#34D399] text-[#34D399] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        <span>LAUNCH SDIO EXPERT GUI</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {sdioLogs.length > 0 && (
+                    <div className="p-3 rounded bg-[#070D14] border border-sky-500/20 space-y-1.5">
+                      <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400 uppercase">
+                        <Terminal className="w-3 h-3 text-[#38BDF8]" />
+                        <span>SDIO ENGINE LOG</span>
+                      </div>
+                      <div className="font-mono text-[10px] text-slate-300 max-h-40 overflow-y-auto space-y-0.5">
+                        {sdioLogs.map((l, i) => (
+                          <div key={i} className="break-words">
+                            <span className="text-sky-500/60 mr-1.5">&gt;</span>
+                            {l}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          ) : tab === 'rollback' ? (
             <>
               <div className="space-y-1">
                 <div className="font-mono text-[10px] text-[#38BDF8] uppercase">
@@ -210,7 +441,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                   Push this repository to GitHub to build <code className="font-mono text-[#38BDF8]">PatchBay-Setup-1.0.0.exe</code> and{' '}
                   <code className="font-mono text-[#38BDF8]">PatchBay-Portable-1.0.0.exe</code> via{' '}
                   <code className="font-mono text-slate-200">.github/workflows/build-windows.yml</code>. When launched as{' '}
-                  <code className="font-mono text-slate-200">patchbay.exe</code>, WMI scanning executes natively without manual scripts.
+                  <code className="font-mono text-slate-200">patchbay.exe</code>, WMI + SDIO scanning executes natively without manual scripts.
                 </p>
                 {!isElectron && (
                   <button

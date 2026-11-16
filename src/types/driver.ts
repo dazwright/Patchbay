@@ -1,3 +1,5 @@
+import type { SdioDriverCandidate, SdioExpertDeviceInfo, SdioStatus } from './electron';
+
 export type DriverCategory =
   | 'display'
   | 'network'
@@ -23,6 +25,9 @@ export interface DriverItem {
   hardwareId: string;
   infFile: string;
   sha256: string;
+  expectedSha256?: string;
+  hashStatus?: 'verified' | 'unavailable' | 'mismatch';
+  hashWarningReason?: string;
   installedVersion: string;
   shortInstalledVersion: string;
   installedDate: string;
@@ -33,7 +38,7 @@ export interface DriverItem {
   staged: boolean;
   whqlCertified: boolean;
   fileSize: string;
-  releaseType: 'WHQL Certified' | 'Game Ready' | 'Studio' | 'OEM Verified' | 'Security Hotfix';
+  releaseType: 'WHQL Certified' | 'Game Ready' | 'Studio' | 'OEM Verified' | 'Security Hotfix' | 'SDIO DriverPack';
   cveSecurityFixes?: string[];
   releaseNotes: string[];
   downloadUrl: string;
@@ -52,7 +57,9 @@ export interface DriverItem {
   catalogProducts?: string;
   kbArticleIds?: string[];
   rebootRequired?: boolean;
-  installSource?: 'windows_update' | 'ms_catalog' | 'oem_manual' | 'reference';
+  installSource?: 'windows_update' | 'ms_catalog' | 'sdio_pack' | 'oem_manual' | 'reference';
+  sdioBestMatch?: SdioDriverCandidate;
+  sdioExpert?: SdioExpertDeviceInfo;
 }
 
 export interface SystemSpecs {
@@ -72,4 +79,8 @@ export interface SystemSpecs {
   wuaError?: string;
   catalogStatus?: 'ok' | 'partial' | 'unavailable' | 'preview';
   catalogCheckedCount?: number;
+  sdioStatus?: SdioStatus;
+  sdioScanRan?: boolean;
+  sdioMatchedCount?: number;
+  sdioUpdateCount?: number;
 }
