@@ -47,6 +47,10 @@ export interface DriverItem {
     targetId: string;
     label: string;
   }>;
+  wuaUpdateId?: string;
+  kbArticleIds?: string[];
+  rebootRequired?: boolean;
+  installSource?: 'windows_update' | 'oem_manual' | 'reference';
 }
 
 export interface SystemSpecs {
@@ -62,4 +66,6 @@ export interface SystemSpecs {
   lastScanDate: string;
   hardwareProbedViaBrowser: boolean;
   importedCustomFile?: string;
+  wuaStatus?: 'ok' | 'unavailable' | 'preview';
+  wuaError?: string;
 }

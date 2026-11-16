@@ -1,4 +1,5 @@
 import { DriverItem, SystemSpecs, DriverCategory, UpdateSeverity } from '../types/driver';
+import { WuaPendingDriverUpdate } from '../types/electron';
 
 /**
  * Probes host runtime hardware capabilities via WebGL & Navigator APIs.
@@ -530,10 +531,57 @@ function inferBusLane(category: DriverCategory, deviceName: string, hardwareId: 
   return 'PCIe · SYS BUS';
 }
 
+function inferCategory(name: string, cls: string): DriverCategory {
+  const lowerName = name.toLowerCase();
+  const lowerClass = cls.toLowerCase();
+  if (lowerName.includes('nvidia') || lowerName.includes('radeon') || lowerName.includes('geforce') || lowerName.includes('graphics') || lowerName.includes('arc(') || lowerClass.includes('display')) {
+    return 'display';
+  }
+  if (lowerName.includes('wi-fi') || lowerName.includes('wireless') || lowerName.includes('ethernet') || lowerName.includes('lan') || lowerName.includes('2.5gbe') || lowerClass.includes('net')) {
+    return 'network';
+  }
+  if (lowerName.includes('audio') || lowerName.includes('sound') || lowerName.includes('realtek') || lowerClass.includes('media')) {
+    return 'audio';
+  }
+  if (lowerName.includes('bluetooth') || lowerClass.includes('bluetooth')) {
+    return 'bluetooth';
+  }
+  if (lowerName.includes('nvme') || lowerName.includes('sata') || lowerName.includes('ahci') || lowerName.includes('storage') || lowerClass.includes('scsiadapter') || lowerClass.includes('diskdrive')) {
+    return 'storage';
+  }
+  if (lowerName.includes('chipset') || lowerName.includes('pci express') || lowerName.includes('root complex') || lowerName.includes('smbus') || lowerName.includes('psp')) {
+    return 'chipset';
+  }
+  return 'system';
+}
+
+function normalizeHwPrefix(hwId: string): string {
+  const upper = hwId.toUpperCase().trim();
+  // Extract VEN_XXXX&DEV_YYYY or VID_XXXX&PID_YYYY or base PNP ID
+  const venDev = /(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|VID_[0-9A-F]{4}&PID_[0-9A-F]{4})/.exec(upper);
+  if (venDev) return venDev[1];
+  return upper.split('&SUBSYS')[0].split('&REV_')[0];
+}
+
+function extractVersionFromTitle(title: string): string | null {
+  const match = /\b(\d+\.\d+\.\d+(?:\.\d+)?)\b/.exec(title);
+  return match ? match[1] : null;
+}
+
+function formatByteSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return 'Windows Update';
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 /**
- * Parses real PowerShell Win32_PnPSignedDriver JSON output into PatchBay hardware nodes.
+ * Parses real PowerShell Win32_PnPSignedDriver JSON output + real Windows Update Agent (WUA) pending driver updates.
  */
-export function parsePowerShellDriverExport(rawContent: string): DriverItem[] {
+export function parsePowerShellDriverExport(
+  rawContent: string,
+  pendingUpdates: WuaPendingDriverUpdate[] = []
+): DriverItem[] {
   try {
     const trimmed = rawContent.trim().replace(/^\uFEFF/, '');
     if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
@@ -541,6 +589,7 @@ export function parsePowerShellDriverExport(rawContent: string): DriverItem[] {
       const items = Array.isArray(parsed) ? parsed : [parsed];
       const seen = new Set<string>();
       const results: DriverItem[] = [];
+      const matchedUpdateIds = new Set<string>();
 
       items.forEach((raw: Record<string, unknown>, index: number) => {
         const deviceName = String(raw.DeviceName || raw.Caption || raw.FriendlyName || '').trim();
@@ -554,7 +603,7 @@ export function parsePowerShellDriverExport(rawContent: string): DriverItem[] {
         if (seen.has(dedupKey)) return;
         seen.add(dedupKey);
 
-        let driverDate = '2024-01-01';
+        let driverDate = 'Unknown';
         if (raw.DriverDate) {
           const str = String(raw.DriverDate);
           const msMatch = /\/Date\((\d+)\)\//.exec(str);
@@ -571,70 +620,138 @@ export function parsePowerShellDriverExport(rawContent: string): DriverItem[] {
           }
         }
 
+        const category = inferCategory(deviceName, String(raw.DeviceClass || ''));
+        const normDevHw = normalizeHwPrefix(hardwareId);
         const lowerName = deviceName.toLowerCase();
-        const lowerClass = String(raw.DeviceClass || '').toLowerCase();
-        let category: DriverCategory = 'system';
-        if (lowerName.includes('nvidia') || lowerName.includes('radeon') || lowerName.includes('geforce') || lowerName.includes('graphics') || lowerName.includes('arc(') || lowerClass.includes('display')) {
-          category = 'display';
-        } else if (lowerName.includes('wi-fi') || lowerName.includes('wireless') || lowerName.includes('ethernet') || lowerName.includes('lan') || lowerName.includes('2.5gbe') || lowerClass.includes('net')) {
-          category = 'network';
-        } else if (lowerName.includes('audio') || lowerName.includes('sound') || lowerName.includes('realtek') || lowerClass.includes('media')) {
-          category = 'audio';
-        } else if (lowerName.includes('bluetooth') || lowerClass.includes('bluetooth')) {
-          category = 'bluetooth';
-        } else if (lowerName.includes('nvme') || lowerName.includes('sata') || lowerName.includes('ahci') || lowerName.includes('storage') || lowerClass.includes('scsiadapter')) {
-          category = 'storage';
-        } else if (lowerName.includes('chipset') || lowerName.includes('pci express') || lowerName.includes('root complex') || lowerName.includes('smbus') || lowerName.includes('psp')) {
-          category = 'chipset';
+
+        // Match strictly against REAL pending Windows Update driver updates
+        const matchedWua = pendingUpdates.find((u) => {
+          if (matchedUpdateIds.has(u.UpdateID)) return false;
+          if (u.DriverHardwareID) {
+            const normWuaHw = normalizeHwPrefix(u.DriverHardwareID);
+            if (normWuaHw && normDevHw && (normWuaHw === normDevHw || hardwareId.toUpperCase() === u.DriverHardwareID.toUpperCase())) {
+              return true;
+            }
+          }
+          const model = (u.DriverModel || '').trim().toLowerCase();
+          if (model && model.length > 4 && (lowerName === model || lowerName.includes(model) || model.includes(lowerName))) {
+            return true;
+          }
+          return false;
+        });
+
+        if (matchedWua) {
+          matchedUpdateIds.add(matchedWua.UpdateID);
         }
 
-        const isGenericMicrosoftInbox =
-          manufacturer.toLowerCase() === '(standard system devices)' ||
-          lowerName.includes('volume') ||
-          lowerName.includes('microsoft basic') ||
-          lowerName.includes('print queue');
-
-        const parsedYear = new Date(driverDate).getFullYear();
-        const isOlder = !isNaN(parsedYear) && parsedYear < 2025 && !isGenericMicrosoftInbox;
-        const severity: UpdateSeverity = isOlder
-          ? (category === 'display' || category === 'chipset' ? 'critical' : 'recommended')
+        const isOutdated = !!matchedWua;
+        const severity: UpdateSeverity = matchedWua
+          ? matchedWua.MsrcSeverity === 'Critical' || matchedWua.MsrcSeverity === 'Important'
+            ? 'critical'
+            : 'recommended'
           : 'up_to_date';
+
+        const extractedWuaVer = matchedWua ? extractVersionFromTitle(matchedWua.Title) : null;
+        const latestVer = matchedWua ? extractedWuaVer || 'Windows Update Rev' : driverVersion;
+        const shortLatestVer = matchedWua ? (extractedWuaVer ? shortenVersion(extractedWuaVer) : 'WUA Ready') : shortenVersion(driverVersion);
+        const latestDt = matchedWua?.DriverVerDate || (matchedWua ? 'Catalog Ready' : driverDate);
 
         const cleanSearchQuery = encodeURIComponent(hardwareId.split('\\')[0] || deviceName);
         const oem = resolveOemPortal(manufacturer, deviceName, hardwareId);
         const infBase = String(raw.InfName || `${category}_drv_${index}.inf`);
 
         results.push({
-          id: `wmi-node-${index}`,
+          id: matchedWua ? `wua-${matchedWua.UpdateID}` : `wmi-node-${index}`,
           name: deviceName,
           busLane: inferBusLane(category, deviceName, hardwareId),
           category,
           manufacturer,
           hardwareId,
           infFile: infBase,
-          sha256: `${Math.abs(deviceName.length * 7919 + index * 313).toString(16).padStart(8, '0')}...whql`,
+          sha256: matchedWua ? `WUA:${matchedWua.UpdateID.slice(0, 12)}` : `INF:${infBase}`,
           installedVersion: driverVersion,
           shortInstalledVersion: shortenVersion(driverVersion),
           installedDate: driverDate,
-          latestVersion: isOlder ? 'WHQL Catalog Rev' : driverVersion,
-          shortLatestVersion: isOlder ? 'OEM Latest' : shortenVersion(driverVersion),
-          latestDate: isOlder ? 'Catalog Ready' : driverDate,
+          latestVersion: latestVer,
+          shortLatestVersion: shortLatestVer,
+          latestDate: latestDt,
           severity,
-          staged: isOlder,
+          staged: isOutdated,
           whqlCertified: true,
-          fileSize: 'OEM / WHQL INF',
+          fileSize: matchedWua ? formatByteSize(matchedWua.MaxDownloadSize) : 'Installed INF',
           releaseType: severity === 'critical' ? 'Security Hotfix' : 'WHQL Certified',
-          cveSecurityFixes: severity === 'critical' ? ['WHQL Security Advisory Check'] : undefined,
-          releaseNotes: [
-            `Enumerated directly from local Windows Win32_PnPSignedDriver bus registry.`,
-            isOlder
-              ? 'Driver package date precedes current WHQL release cycle; staged for OEM/Catalog verification.'
-              : 'Installed .inf signature is within current validation window.'
-          ],
-          downloadUrl: oem.downloadUrl,
+          cveSecurityFixes:
+            matchedWua && (matchedWua.MsrcSeverity === 'Critical' || matchedWua.MsrcSeverity === 'Important')
+              ? [`MSRC ${matchedWua.MsrcSeverity}`]
+              : undefined,
+          releaseNotes: matchedWua
+            ? [
+                matchedWua.Title,
+                matchedWua.Description || 'Signed driver update offered by Microsoft Windows Update Agent.',
+              ]
+            : [
+                'Enumerated from local Windows Win32_PnPSignedDriver bus registry.',
+                'No newer WHQL driver package is currently offered via Windows Update.',
+              ],
+          downloadUrl: matchedWua?.SupportUrl || oem.downloadUrl,
           microsoftCatalogUrl: `https://www.catalog.update.microsoft.com/Search.aspx?q=${cleanSearchQuery}`,
           wingetCommand: oem.wingetCommand,
-          location: String(raw.LocationInfo || raw.LocationInformation || 'Windows Device Manager')
+          location: String(raw.LocationInfo || raw.LocationInformation || 'Windows Device Manager'),
+          wuaUpdateId: matchedWua?.UpdateID,
+          kbArticleIds: matchedWua?.KBArticleIDs,
+          rebootRequired: matchedWua?.RebootRequired,
+          installSource: matchedWua ? 'windows_update' : 'oem_manual',
+        });
+      });
+
+      // Include any real Windows Update pending driver that didn't match an existing WMI row directly
+      pendingUpdates.forEach((u, uIdx) => {
+        if (matchedUpdateIds.has(u.UpdateID)) return;
+        const name = (u.DriverModel || u.Title || `Windows Driver Update ${uIdx + 1}`).trim();
+        const hwId = (u.DriverHardwareID || `WUA\\${u.UpdateID.slice(0, 8)}`).trim();
+        const category = inferCategory(name, u.DriverClass || '');
+        const extractedVer = extractVersionFromTitle(u.Title);
+        const severity: UpdateSeverity =
+          u.MsrcSeverity === 'Critical' || u.MsrcSeverity === 'Important' ? 'critical' : 'recommended';
+        const oem = resolveOemPortal(u.DriverManufacturer || u.DriverProvider || '', name, hwId);
+        const cleanSearchQuery = encodeURIComponent(hwId.split('\\')[0] || name);
+
+        results.push({
+          id: `wua-${u.UpdateID}`,
+          name,
+          busLane: inferBusLane(category, name, hwId),
+          category,
+          manufacturer: u.DriverManufacturer || u.DriverProvider || 'Microsoft / OEM',
+          hardwareId: hwId,
+          infFile: `${category}_wua.inf`,
+          sha256: `WUA:${u.UpdateID.slice(0, 12)}`,
+          installedVersion: 'Installed',
+          shortInstalledVersion: 'Current',
+          installedDate: 'Installed',
+          latestVersion: extractedVer || 'Windows Update Rev',
+          shortLatestVersion: extractedVer ? shortenVersion(extractedVer) : 'WUA Ready',
+          latestDate: u.DriverVerDate || 'Pending',
+          severity,
+          staged: true,
+          whqlCertified: true,
+          fileSize: formatByteSize(u.MaxDownloadSize),
+          releaseType: severity === 'critical' ? 'Security Hotfix' : 'WHQL Certified',
+          cveSecurityFixes:
+            u.MsrcSeverity === 'Critical' || u.MsrcSeverity === 'Important'
+              ? [`MSRC ${u.MsrcSeverity}`]
+              : undefined,
+          releaseNotes: [
+            u.Title,
+            u.Description || 'Pending WHQL driver package offered by Microsoft Windows Update Agent.',
+          ],
+          downloadUrl: u.SupportUrl || oem.downloadUrl,
+          microsoftCatalogUrl: `https://www.catalog.update.microsoft.com/Search.aspx?q=${cleanSearchQuery}`,
+          wingetCommand: oem.wingetCommand,
+          location: 'Windows Update Agent Queue',
+          wuaUpdateId: u.UpdateID,
+          kbArticleIds: u.KBArticleIDs,
+          rebootRequired: u.RebootRequired,
+          installSource: 'windows_update',
         });
       });
 

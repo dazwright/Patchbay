@@ -12,6 +12,8 @@ import {
   ArrowLeft,
   Cpu,
   Link2,
+  AlertTriangle,
+  HardDriveDownload,
 } from 'lucide-react';
 import { DriverItem } from '../types/driver';
 
@@ -20,26 +22,33 @@ export interface ExecutionNodeProgress {
   name: string;
   busLane: string;
   infFile: string;
-  status: 'pending' | 'verifying' | 'installing' | 'done';
+  wuaUpdateId?: string;
+  status: 'pending' | 'downloading' | 'installing' | 'done' | 'reboot_required' | 'failed';
   downloadUrl: string;
   wingetCommand?: string;
+  errorMessage?: string;
 }
 
 export interface ExecutionPipelineState {
   active: boolean;
   completed: boolean;
-  step1Restore: 'pending' | 'running' | 'done' | 'skipped';
-  step2Catalog: 'pending' | 'running' | 'done';
-  step3Pnputil: 'pending' | 'running' | 'done';
+  step1Restore: 'pending' | 'running' | 'done' | 'skipped' | 'failed';
+  step2Catalog: 'pending' | 'running' | 'done' | 'failed';
+  step3Pnputil: 'pending' | 'running' | 'done' | 'failed';
   nodes: ExecutionNodeProgress[];
   logs: string[];
+  error?: string;
+  rebootRequired?: boolean;
+  isPreviewBlocked?: boolean;
 }
 
 interface NodeInspectorDrawerProps {
   node: DriverItem;
   allDrivers: DriverItem[];
+  isElectron: boolean;
   pipeline: ExecutionPipelineState;
   onPatchSingle: (nodeId: string) => void;
+  onInstallLocalInf: () => void;
   onSelectDriver: (nodeId: string) => void;
   onOpenRollbackModal: () => void;
   onClosePipeline: () => void;
@@ -48,8 +57,10 @@ interface NodeInspectorDrawerProps {
 export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
   node,
   allDrivers,
+  isElectron,
   pipeline,
   onPatchSingle,
+  onInstallLocalInf,
   onSelectDriver,
   onOpenRollbackModal,
   onClosePipeline,
@@ -64,6 +75,11 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
 
   // Mode B: Live Execution Console
   if (pipeline.active) {
+    const failedCount = pipeline.nodes.filter((n) => n.status === 'failed').length;
+    const successCount = pipeline.nodes.filter(
+      (n) => n.status === 'done' || n.status === 'reboot_required'
+    ).length;
+
     return (
       <aside className="w-full lg:w-[35%] lg:min-w-[380px] lg:max-w-[520px] shrink-0 bg-[#0B1624] border-t lg:border-t-0 lg:border-l border-sky-500/25 flex flex-col h-full overflow-hidden">
         {/* Console Header */}
@@ -73,7 +89,13 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
               LIVE EXECUTION CONSOLE
             </div>
             <h2 className="text-sm font-bold text-white mt-0.5">
-              {pipeline.completed ? 'INF Patch Sequence Complete' : 'Deploying Verified Driver Packages'}
+              {pipeline.isPreviewBlocked
+                ? 'Windows .EXE Required for Driver Installation'
+                : pipeline.completed
+                ? pipeline.error
+                  ? 'Driver Patch Stopped / Partial Result'
+                  : 'Windows Driver Installation Complete'
+                : 'Executing Elevated Windows Update Session'}
             </h2>
           </div>
 
@@ -90,6 +112,28 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
 
         {/* Pipeline Phases */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {pipeline.error && (
+            <div className="p-3.5 rounded-lg bg-[#F43F5E]/10 border border-[#F43F5E]/50 space-y-1">
+              <div className="flex items-center gap-2 font-mono text-[11px] font-bold text-[#F43F5E] uppercase">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{pipeline.isPreviewBlocked ? 'Browser Sandbox Notice' : 'Execution Error'}</span>
+              </div>
+              <p className="text-xs text-rose-100/90 leading-relaxed">{pipeline.error}</p>
+            </div>
+          )}
+
+          {pipeline.rebootRequired && (
+            <div className="p-3.5 rounded-lg bg-[#FBBF24]/10 border border-[#FBBF24]/50 space-y-1">
+              <div className="flex items-center gap-2 font-mono text-[11px] font-bold text-[#FBBF24] uppercase">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Windows Reboot Required</span>
+              </div>
+              <p className="text-xs text-amber-100/90 leading-relaxed">
+                One or more installed drivers require a Windows restart before the new driver version becomes active in Device Manager.
+              </p>
+            </div>
+          )}
+
           <div className="space-y-2.5">
             {/* Step 1: Restore Point */}
             <div className="p-3 rounded bg-[#070D14] border border-sky-500/20 flex items-center justify-between gap-3">
@@ -98,7 +142,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   01. Creating Windows System Restore Point
                 </div>
                 <div className="font-mono text-[10px] text-slate-400 truncate">
-                  Checkpoint-Computer -RestorePointType APPLICATION_INSTALL
+                  Checkpoint-Computer -RestorePointType MODIFY_SETTINGS
                 </div>
               </div>
               {pipeline.step1Restore === 'running' && (
@@ -108,21 +152,24 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                 <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
               )}
               {pipeline.step1Restore === 'skipped' && (
-                <span className="font-mono text-[10px] text-[#FBBF24] shrink-0">BYPASSED</span>
+                <span className="font-mono text-[10px] text-[#FBBF24] shrink-0">SKIPPED</span>
+              )}
+              {pipeline.step1Restore === 'failed' && (
+                <span className="font-mono text-[10px] text-[#F43F5E] shrink-0">FAILED</span>
               )}
               {pipeline.step1Restore === 'pending' && (
                 <span className="font-mono text-[10px] text-slate-500 shrink-0">WAIT</span>
               )}
             </div>
 
-            {/* Step 2: WHQL Catalog & SHA-256 */}
+            {/* Step 2: WUA Search & Verification */}
             <div className="p-3 rounded bg-[#070D14] border border-sky-500/20 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-mono text-[11px] font-semibold text-white">
-                  02. Verifying Microsoft WHQL Catalog &amp; SHA-256 Hashes
+                  02. Authenticating Windows Update Driver Catalog
                 </div>
                 <div className="font-mono text-[10px] text-slate-400 truncate">
-                  signtool.exe verify /kp /pa &amp;&amp; CertUtil -hashfile SHA256
+                  Microsoft.Update.Session · Type=&apos;Driver&apos; &amp; AcceptEula()
                 </div>
               </div>
               {pipeline.step2Catalog === 'running' && (
@@ -131,20 +178,23 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
               {pipeline.step2Catalog === 'done' && (
                 <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
               )}
+              {pipeline.step2Catalog === 'failed' && (
+                <span className="font-mono text-[10px] text-[#F43F5E] shrink-0">FAILED</span>
+              )}
               {pipeline.step2Catalog === 'pending' && (
                 <span className="font-mono text-[10px] text-slate-500 shrink-0">WAIT</span>
               )}
             </div>
 
-            {/* Step 3: Staging & Installing .inf via pnputil.exe */}
+            {/* Step 3: Downloading & Installing */}
             <div className="p-3 rounded bg-[#070D14] border border-sky-500/20 space-y-2.5">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="font-mono text-[11px] font-semibold text-white">
-                    03. Staging &amp; Installing .inf packages via pnputil.exe
+                    03. Downloading &amp; Installing Signed Drivers (UAC)
                   </div>
                   <div className="font-mono text-[10px] text-slate-400 truncate">
-                    pnputil.exe /add-driver *.inf /install
+                    CreateUpdateDownloader() &rarr; CreateUpdateInstaller()
                   </div>
                 </div>
                 {pipeline.step3Pnputil === 'running' && (
@@ -153,12 +203,15 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                 {pipeline.step3Pnputil === 'done' && (
                   <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
                 )}
+                {pipeline.step3Pnputil === 'failed' && (
+                  <span className="font-mono text-[10px] text-[#F43F5E] shrink-0">FAILED</span>
+                )}
                 {pipeline.step3Pnputil === 'pending' && (
                   <span className="font-mono text-[10px] text-slate-500 shrink-0">WAIT</span>
                 )}
               </div>
 
-              {/* Live Per-Node Checkmarks */}
+              {/* Live Per-Driver Status */}
               <div className="pt-2 border-t border-sky-500/15 space-y-1.5">
                 {pipeline.nodes.map((n) => (
                   <div
@@ -167,35 +220,42 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   >
                     <div className="min-w-0">
                       <div className="text-slate-200 font-medium truncate">{n.name}</div>
-                      <div className="font-mono text-[10px] text-slate-400">
-                        {n.busLane} · {n.infFile}
+                      <div className="font-mono text-[10px] text-slate-400 truncate">
+                        {n.errorMessage || `${n.busLane} · ${n.infFile}`}
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      {n.status === 'done' && (
+                      {(n.status === 'done' || n.status === 'reboot_required') && (
                         <>
-                          <a
-                            href={n.downloadUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => {
-                              if (window.electronAPI?.isElectron) {
-                                e.preventDefault();
-                                window.electronAPI.openExternal(n.downloadUrl);
-                              }
-                            }}
-                            className="font-mono text-[10px] text-[#38BDF8] hover:underline inline-flex items-center gap-1"
-                            title="Open official OEM package route"
-                          >
-                            <span>OEM</span>
-                            <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
-                          <CheckCircle2 className="w-4 h-4 text-[#34D399]" />
+                          {n.status === 'reboot_required' && (
+                            <span className="font-mono text-[9px] font-semibold text-[#FBBF24]">
+                              REBOOT REQ
+                            </span>
+                          )}
+                          <CheckCircle2
+                            className={`w-4 h-4 ${
+                              n.status === 'reboot_required' ? 'text-[#FBBF24]' : 'text-[#34D399]'
+                            }`}
+                          />
                         </>
                       )}
-                      {(n.status === 'verifying' || n.status === 'installing') && (
-                        <Loader2 className="w-3.5 h-3.5 text-[#38BDF8] animate-spin" />
+                      {n.status === 'failed' && (
+                        <span className="font-mono text-[10px] font-semibold text-[#F43F5E]">
+                          FAILED
+                        </span>
+                      )}
+                      {n.status === 'downloading' && (
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#38BDF8]">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>DL</span>
+                        </span>
+                      )}
+                      {n.status === 'installing' && (
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#38BDF8]">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>INST</span>
+                        </span>
                       )}
                       {n.status === 'pending' && (
                         <span className="font-mono text-[10px] text-slate-500">QUEUED</span>
@@ -211,9 +271,9 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
           <div className="p-3 rounded bg-[#070D14] border border-sky-500/20 space-y-1.5">
             <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400 uppercase tracking-wider">
               <Terminal className="w-3 h-3 text-[#38BDF8]" />
-              <span>KERNEL DISPATCH LOG</span>
+              <span>WINDOWS DISPATCH LOG</span>
             </div>
-            <div className="font-mono text-[11px] leading-relaxed text-slate-300 space-y-1 max-h-40 overflow-y-auto">
+            <div className="font-mono text-[11px] leading-relaxed text-slate-300 space-y-1 max-h-44 overflow-y-auto">
               {pipeline.logs.map((line, i) => (
                 <div key={i} className="break-words">
                   <span className="text-sky-500/60 mr-1.5">&gt;</span>
@@ -227,12 +287,16 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
         {/* Console Footer */}
         <div className="px-5 py-3.5 bg-[#0A131F] border-t border-sky-500/25 flex items-center justify-between gap-3 shrink-0">
           <span className="font-mono text-[10px] text-slate-400">
-            {pipeline.completed ? 'ALL STAGED DRIVERS UPDATED' : 'DO NOT POWER OFF SYSTEM'}
+            {pipeline.completed
+              ? pipeline.isPreviewBlocked
+                ? 'BROWSER SANDBOX — NO CHANGES MADE'
+                : `${successCount} INSTALLED · ${failedCount} FAILED`
+              : 'WAITING FOR ELEVATED WINDOWS SESSION...'}
           </span>
           {pipeline.completed && (
             <button
               onClick={onClosePipeline}
-              className="px-4 py-1.5 rounded font-mono text-xs font-semibold bg-[#34D399] hover:bg-emerald-300 text-[#070D14] transition-colors cursor-pointer"
+              className="px-4 py-1.5 rounded font-mono text-xs font-semibold bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] transition-colors cursor-pointer"
             >
               DONE
             </button>
@@ -492,7 +556,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           <button
             onClick={() => onPatchSingle(node.id)}
             disabled={!isOutdated}
@@ -501,12 +565,23 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
             {isOutdated ? 'Patch Single Driver' : 'Driver Up To Date'}
           </button>
 
+          {isElectron && (
+            <button
+              onClick={onInstallLocalInf}
+              title="Pick an extracted .INF file on disk and install via elevated pnputil.exe"
+              className="h-9 px-2.5 rounded font-mono text-[11px] font-medium border border-sky-500/25 bg-[#070D14] hover:border-[#38BDF8] text-slate-300 hover:text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <HardDriveDownload className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span>Install .INF</span>
+            </button>
+          )}
+
           <button
             onClick={onOpenRollbackModal}
-            className="h-9 px-3 rounded font-mono text-xs font-medium border border-sky-500/25 bg-[#070D14] hover:border-[#38BDF8] text-slate-300 hover:text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            className="h-9 px-2.5 rounded font-mono text-[11px] font-medium border border-sky-500/25 bg-[#070D14] hover:border-[#38BDF8] text-slate-300 hover:text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
-            <span>View Rollback INF</span>
+            <span>Rollback</span>
           </button>
         </div>
       </div>

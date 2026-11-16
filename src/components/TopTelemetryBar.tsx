@@ -49,8 +49,20 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         <span className="text-slate-400">BUS_CLK:</span>
         <span className="text-[#38BDF8] font-medium">{specs.busClockMhz}</span>
         <span className="text-sky-500/50" aria-hidden="true">•</span>
-        <span className={outdatedCount > 0 ? 'text-[#FBBF24] font-semibold' : 'text-[#34D399] font-semibold'}>
-          {outdatedCount > 0
+        <span
+          className={
+            isScanning
+              ? 'text-[#38BDF8] font-semibold'
+              : specs.wuaStatus === 'unavailable' || outdatedCount > 0
+              ? 'text-[#FBBF24] font-semibold'
+              : 'text-[#34D399] font-semibold'
+          }
+        >
+          {isScanning
+            ? 'SCANNING WMI + WINDOWS UPDATE...'
+            : specs.wuaStatus === 'unavailable'
+            ? 'WUA QUERY UNAVAILABLE'
+            : outdatedCount > 0
             ? `${outdatedCount} ${outdatedCount === 1 ? 'DRIVER REQUIRES' : 'DRIVERS REQUIRE'} INF PATCH`
             : 'ALL DRIVERS VERIFIED CURRENT'}
         </span>
