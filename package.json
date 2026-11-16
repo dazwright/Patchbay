@@ -10,7 +10,7 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "build:electron": "vite build --mode electron",
-    "dist:win": "npm run build:electron && electron-builder --win",
+    "dist:win": "npm run build:electron && electron-builder --win --publish never",
     "preview": "vite preview",
     "clean": "rm -rf dist release server.js",
     "lint": "tsc --noEmit"
