@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -7,6 +7,26 @@ const { pipeline } = require('stream/promises');
 const { execFile, spawn } = require('child_process');
 const crypto = require('crypto');
 const sdio = require('./sdio.cjs');
+
+async function resilientFetch(url, options = {}) {
+  const candidates = [];
+  if (net && typeof net.fetch === 'function') {
+    candidates.push(net.fetch.bind(net));
+  }
+  if (typeof globalThis.fetch === 'function') {
+    candidates.push(globalThis.fetch);
+  }
+  let lastErr = null;
+  for (const fn of candidates) {
+    try {
+      return await fn(url, options);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  const causeMsg = lastErr?.cause?.code || lastErr?.cause?.message;
+  throw new Error(causeMsg ? `${lastErr?.message || 'fetch failed'} (${causeMsg})` : (lastErr?.message || 'fetch failed'));
+}
 
 function computeFileHash(filePath, algorithm = 'sha256') {
   return new Promise((resolve, reject) => {
@@ -79,6 +99,17 @@ function createWindow() {
       shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    const safeDesc = String(errorDescription || 'Unknown GUI load error').replace(/[<>&]/g, '');
+    const safeUrl = String(validatedURL || '').replace(/[<>&]/g, '');
+    const html = `<!doctype html><html><body style="margin:0;padding:32px;background:#070D14;color:#e2e8f0;font-family:monospace">
+      <h2 style="color:#f87171;margin:0 0 12px">PatchBay GUI Failed to Load (${errorCode})</h2>
+      <p style="margin:0 0 8px">${safeDesc}</p>
+      <p style="margin:0;color:#94a3b8;font-size:12px">Target: ${safeUrl}</p>
+    </body></html>`;
+    mainWindow?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => {});
   });
 
   const startUrl = process.env.ELECTRON_START_URL;
@@ -240,7 +271,7 @@ async function fetchCatalogRowsForQuery(queryKey) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 7000);
   try {
-    const res = await fetch(url, {
+    const res = await resilientFetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
       signal: controller.signal,
     });
@@ -357,7 +388,7 @@ async function resolveCatalogCabUrls(updateId) {
   const body = new URLSearchParams({
     updateIDs: JSON.stringify([{ size: 0, languages: '', uidInfo: updateId, updateID: updateId }]),
   });
-  const res = await fetch('https://www.catalog.update.microsoft.com/DownloadDialog.aspx', {
+  const res = await resilientFetch('https://www.catalog.update.microsoft.com/DownloadDialog.aspx', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -543,7 +574,7 @@ ipcMain.handle('setup-sdio', async (_event, opts) => {
     return {
       success: false,
       status: sdio.getSdioStatus(app),
-      logs: [],
+      logs: Array.isArray(err?.sdioLogs) ? err.sdioLogs : [],
       error: err instanceof Error ? err.message : 'SDIO setup failed.',
     };
   }
@@ -613,8 +644,10 @@ ipcMain.handle('set-sdio-expert-mode', async (_event, enabled) => {
 });
 
 ipcMain.handle('launch-sdio-expert', async () => {
-  if (process.platform !== 'win32') return false;
-  return sdio.launchSdioExpertGui(app);
+  if (process.platform !== 'win32') {
+    return { success: false, error: 'SDIO Expert GUI is supported on Windows only.' };
+  }
+  return await sdio.launchSdioExpertGui(app);
 });
 
 function emitPatchProgress(evt) {
@@ -739,7 +772,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           message: `Downloading Microsoft-signed .cab for ${ct.name}...`,
         });
 
-        const dlRes = await fetch(cabUrl, {
+        const dlRes = await resilientFetch(cabUrl, {
           headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
         });
         if (!dlRes.ok || !dlRes.body) {
@@ -817,9 +850,32 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
       });
 
       for (const st of sdioTargets) {
-        const packPath = st.packName && sdioStatus.driversDir
+        let packPath = st.packName && sdioStatus.driversDir
           ? path.join(sdioStatus.driversDir, path.basename(st.packName))
           : null;
+
+        // If DriverPack .7z is not cached locally yet, download directly over official SDIO HTTPS WebSeed (no BitTorrent P2P required)
+        if ((!packPath || !fs.existsSync(packPath)) && st.packName && st.infPath) {
+          emitPatchProgress({
+            type: 'node',
+            target: st.updateId,
+            status: 'downloading',
+            message: `Downloading ${path.basename(st.packName)} via SDIO HTTPS WebSeed...`,
+          });
+          try {
+            packPath = await sdio.downloadDriverPackViaWebSeed(
+              app,
+              st.packName,
+              cabsDir,
+              emitPatchProgress
+            );
+          } catch (webErr) {
+            const errMsg = webErr instanceof Error ? webErr.message : `HTTPS WebSeed unavailable for ${st.packName}`;
+            preLogs.push(`HTTPS WebSeed notice for ${st.packName}: ${errMsg}`);
+            emitPatchProgress({ type: 'log', message: `HTTPS WebSeed notice: ${errMsg}` });
+          }
+        }
+
         if (packPath && fs.existsSync(packPath) && st.infPath) {
           const safeId = st.updateId.replace(/[^a-zA-Z0-9_-]/g, '_');
           const outDir = path.join(cabsDir, `sdio_${safeId}`);
@@ -831,7 +887,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
             type: 'node',
             target: st.updateId,
             status: 'downloading',
-            message: `Extracting ${path.basename(st.infPath)} from local ${path.basename(packPath)}...`,
+            message: `Extracting ${path.basename(st.infPath)} from ${path.basename(packPath)}...`,
           });
 
           try {
@@ -874,7 +930,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
             emitPatchProgress({ type: 'node', target: st.updateId, status: 'failed', message: msg });
           }
         } else {
-          // DriverPack .7z is not cached locally yet -> let elevated SDIO script download needed updates & install
+          // HTTPS WebSeed failed or package missing -> queue elevated SDIO fallback
           sdioOnlineTargets.push({
             updateId: st.updateId,
             title: st.name,
@@ -884,7 +940,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
             type: 'node',
             target: st.updateId,
             status: 'downloading',
-            message: `${st.packName || 'DriverPack'} not cached locally; scheduling elevated SDIO download & install...`,
+            message: `${st.packName || 'DriverPack'} not resolved via HTTPS; scheduling elevated SDIO fallback...`,
           });
         }
       }

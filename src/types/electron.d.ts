@@ -167,7 +167,7 @@ export interface ElectronAPI {
   autoCheckSdio: () => Promise<SdioSetupResult>;
   selectSdioFolder: () => Promise<SdioSetupResult>;
   setSdioExpertMode: (enabled: boolean) => Promise<SdioStatus>;
-  launchSdioExpert: () => Promise<boolean>;
+  launchSdioExpert: () => Promise<{ success: boolean; error?: string } | boolean>;
   onSdioProgress: (cb: (event: SdioProgressEvent) => void) => () => void;
   openExternal: (url: string) => Promise<boolean>;
   openDeviceManager: () => Promise<boolean>;

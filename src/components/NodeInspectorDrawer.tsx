@@ -152,6 +152,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
   const [riskAcknowledged, setRiskAcknowledged] = useState(false);
   const [showRiskModal, setShowRiskModal] = useState(false);
   const [modalCheckboxChecked, setModalCheckboxChecked] = useState(false);
+  const [sdioLaunchError, setSdioLaunchError] = useState<string | null>(null);
 
   const runtimeNode = pipeline.nodes.find(
     (pn) =>
@@ -165,6 +166,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
     setRiskAcknowledged(false);
     setShowRiskModal(false);
     setModalCheckboxChecked(false);
+    setSdioLaunchError(null);
   }, [node.id, node.sha256, node.hashStatus, hashIntegrity.state]);
 
   const handleCopyHwId = () => {
@@ -773,7 +775,15 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
               {isElectron && sdioStatus?.installed && (
                 <button
                   type="button"
-                  onClick={() => window.electronAPI?.launchSdioExpert()}
+                  onClick={async () => {
+                    setSdioLaunchError(null);
+                    const res = await window.electronAPI?.launchSdioExpert();
+                    if (res && typeof res === 'object' && !res.success) {
+                      setSdioLaunchError(res.error || 'Failed to launch SDIO Expert GUI.');
+                    } else if (res === false) {
+                      setSdioLaunchError('Failed to launch SDIO Expert GUI.');
+                    }
+                  }}
                   className="font-mono text-[10px] text-[#34D399] hover:underline inline-flex items-center gap-1 cursor-pointer"
                 >
                   <span>OPEN SDIO EXPERT</span>
@@ -781,6 +791,12 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                 </button>
               )}
             </div>
+
+            {sdioLaunchError && (
+              <div className="p-2.5 rounded bg-rose-950/35 border border-rose-500/35 font-mono text-[10px] text-rose-300">
+                {sdioLaunchError}
+              </div>
+            )}
 
             <div className="bg-[#070D14] border border-sky-500/25 rounded-lg p-3.5 space-y-3 font-mono text-[11px]">
               {/* SDIO Setup Prompt if Indexes Aren't Synced Yet */}

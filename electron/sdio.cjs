@@ -7,6 +7,313 @@ const { execFile, spawn } = require('child_process');
 
 const OFFICIAL_SDIO_PAGE = 'https://www.glenn.delahoy.com/snappy-driver-installer-origin/';
 const FALLBACK_SDIO_ZIP = 'https://www.glenn.delahoy.com/downloads/sdio/SDIO_2.0.8.891.zip';
+const TORRENT_MANIFEST_URL = 'https://www.glenn.delahoy.com/downloads/sdio/SDIO_Update.torrent';
+const DEFAULT_WEBSEED_BASE = 'https://www.glenn.delahoy.com/downloads/sdio/webseed/';
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function getElectronNetFetch() {
+  try {
+    const electron = require('electron');
+    if (electron && electron.net && typeof electron.net.fetch === 'function') {
+      return electron.net.fetch.bind(electron.net);
+    }
+  } catch {
+    // Not running inside Electron main process
+  }
+  return null;
+}
+
+function formatNetworkError(err) {
+  if (!err) return 'Unknown network error';
+  const parts = [];
+  if (err.message) parts.push(err.message);
+  const cause = err.cause;
+  if (cause && typeof cause === 'object') {
+    if (cause.code) parts.push(cause.code);
+    if (cause.message && cause.message !== err.message) parts.push(cause.message);
+  }
+  return parts.join(' · ') || 'Network request failed';
+}
+
+function verifyZipFileHeader(filePath, minBytes = 102400) {
+  if (!fs.existsSync(filePath)) return false;
+  const st = fs.statSync(filePath);
+  if (st.size < minBytes) return false;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(2);
+    const n = fs.readSync(fd, buf, 0, 2, 0);
+    return n === 2 && buf[0] === 0x50 && buf[1] === 0x4b; // 'PK'
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function verify7zFileHeader(filePath, expectedLength) {
+  if (!fs.existsSync(filePath)) return false;
+  const st = fs.statSync(filePath);
+  if (expectedLength && st.size !== expectedLength) return false;
+  if (st.size < 32) return false;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(6);
+    const n = fs.readSync(fd, buf, 0, 6, 0);
+    return (
+      n === 6 &&
+      buf[0] === 0x37 &&
+      buf[1] === 0x7a &&
+      buf[2] === 0xbc &&
+      buf[3] === 0xaf &&
+      buf[4] === 0x27 &&
+      buf[5] === 0x1c
+    );
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function decodeBencode(buf) {
+  let idx = 0;
+  function parse() {
+    if (idx >= buf.length) throw new Error('Unexpected end of torrent metadata');
+    const ch = String.fromCharCode(buf[idx]);
+    if (ch === 'i') {
+      idx++;
+      const end = buf.indexOf('e', idx);
+      if (end === -1) throw new Error('Malformed bencode integer');
+      const val = Number(buf.slice(idx, end).toString('ascii'));
+      idx = end + 1;
+      return val;
+    }
+    if (ch === 'l') {
+      idx++;
+      const list = [];
+      while (idx < buf.length && buf[idx] !== 101) {
+        list.push(parse());
+      }
+      idx++;
+      return list;
+    }
+    if (ch === 'd') {
+      idx++;
+      const obj = {};
+      while (idx < buf.length && buf[idx] !== 101) {
+        const keyBuf = parse();
+        const key = Buffer.isBuffer(keyBuf) ? keyBuf.toString('utf8') : String(keyBuf);
+        obj[key] = parse();
+      }
+      idx++;
+      return obj;
+    }
+    const colon = buf.indexOf(':', idx);
+    if (colon === -1) throw new Error('Malformed bencode byte string');
+    const len = Number(buf.slice(idx, colon).toString('ascii'));
+    idx = colon + 1;
+    const out = buf.slice(idx, idx + len);
+    idx += len;
+    return out;
+  }
+  return parse();
+}
+
+async function fetchBufferResilient(url, timeoutMs = 15000) {
+  const candidates = [];
+  const netFetch = getElectronNetFetch();
+  if (netFetch) candidates.push(netFetch);
+  if (typeof globalThis.fetch === 'function') candidates.push(globalThis.fetch);
+
+  let lastErr = null;
+  for (const fn of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fn(url, {
+        headers: { 'User-Agent': BROWSER_UA },
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+      return Buffer.from(await res.arrayBuffer());
+    } catch (err) {
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (process.platform === 'win32') {
+    const tmp = path.join(os.tmpdir(), `patchbay-dl-${Date.now()}-${Math.random().toString(16).slice(2)}.bin`);
+    try {
+      await downloadViaWindowsNative(url, tmp);
+      if (fs.existsSync(tmp)) {
+        return fs.readFileSync(tmp);
+      }
+    } finally {
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+    }
+  }
+
+  throw new Error(formatNetworkError(lastErr));
+}
+
+async function fetchTextResilient(url, timeoutMs = 10000) {
+  const buf = await fetchBufferResilient(url, timeoutMs);
+  return buf.toString('utf8');
+}
+
+async function downloadViaFetch(fetchFn, url, destPath, timeoutMs = 180000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(url, {
+      headers: { 'User-Agent': BROWSER_UA },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${url}`);
+    }
+    if (res.body && typeof Readable.fromWeb === 'function') {
+      await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(destPath));
+    } else {
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.writeFileSync(destPath, buf);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function downloadViaWindowsNative(url, destPath) {
+  let curlErr = null;
+  try {
+    await new Promise((resolve, reject) => {
+      execFile(
+        'curl.exe',
+        ['-fsSL', '--retry', '2', '--connect-timeout', '15', '--ssl-no-revoke', '-A', BROWSER_UA, '-o', destPath, url],
+        { windowsHide: true },
+        (err, _out, stderr) => {
+          if (err) reject(new Error((stderr || err.message || '').trim()));
+          else resolve();
+        }
+      );
+    });
+    if (fs.existsSync(destPath) && fs.statSync(destPath).size > 0) return;
+  } catch (err) {
+    curlErr = err;
+    try { fs.rmSync(destPath, { force: true }); } catch {}
+  }
+
+  const safeUrl = url.replace(/'/g, "''");
+  const safeDest = destPath.replace(/'/g, "''");
+  await new Promise((resolve, reject) => {
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '${safeUrl}' -OutFile '${safeDest}' -UseBasicParsing -TimeoutSec 180 -UserAgent '${BROWSER_UA}'`,
+      ],
+      { windowsHide: true },
+      (err, _out, stderr) => {
+        if (err) {
+          const psMsg = (stderr || err.message || '').trim();
+          reject(new Error(curlErr ? `${curlErr.message}; ${psMsg}` : psMsg));
+        } else {
+          resolve();
+        }
+      }
+    );
+  });
+}
+
+async function downloadFileResilient(candidateUrls, destPath, validatorFn, logFn) {
+  const errors = [];
+  const netFetch = getElectronNetFetch();
+  const validate = validatorFn || (() => fs.existsSync(destPath) && fs.statSync(destPath).size > 0);
+
+  for (const url of candidateUrls) {
+    if (netFetch) {
+      try {
+        if (logFn) logFn(`Fetching via Windows Chromium network stack (${url})...`);
+        await downloadViaFetch(netFetch, url, destPath);
+        if (validate(destPath)) return url;
+        throw new Error('Downloaded file failed integrity/header check.');
+      } catch (err) {
+        try { fs.rmSync(destPath, { force: true }); } catch {}
+        const msg = formatNetworkError(err);
+        errors.push(`net.fetch(${url}): ${msg}`);
+        if (logFn) logFn(`Electron net.fetch failed: ${msg}`);
+      }
+    }
+
+    if (typeof globalThis.fetch === 'function') {
+      try {
+        if (logFn) logFn(`Retrying via Node fetch (${url})...`);
+        await downloadViaFetch(globalThis.fetch, url, destPath);
+        if (validate(destPath)) return url;
+        throw new Error('Downloaded file failed integrity/header check.');
+      } catch (err) {
+        try { fs.rmSync(destPath, { force: true }); } catch {}
+        const msg = formatNetworkError(err);
+        errors.push(`fetch(${url}): ${msg}`);
+        if (logFn) logFn(`Node fetch failed: ${msg}`);
+      }
+    }
+
+    if (process.platform === 'win32') {
+      try {
+        if (logFn) logFn(`Retrying via Windows native curl.exe / PowerShell (${url})...`);
+        await downloadViaWindowsNative(url, destPath);
+        if (validate(destPath)) return url;
+        throw new Error('Windows native download failed integrity/header check.');
+      } catch (err) {
+        try { fs.rmSync(destPath, { force: true }); } catch {}
+        const msg = formatNetworkError(err);
+        errors.push(`win32(${url}): ${msg}`);
+        if (logFn) logFn(`Windows native fetch failed: ${msg}`);
+      }
+    }
+  }
+
+  throw new Error(errors.join(' | ') || 'Download failed.');
+}
+
+async function fetchSdioWebSeedManifest() {
+  const raw = await fetchBufferResilient(TORRENT_MANIFEST_URL, 15000);
+  const meta = decodeBencode(raw);
+  const torrentName = Buffer.isBuffer(meta?.info?.name) ? meta.info.name.toString('utf8') : 'SDIO_Update';
+  const rawUrlList = meta?.['url-list'];
+  const baseCandidates = [];
+  const pushBase = (b) => {
+    if (!b) return;
+    const normalized = b.endsWith('/') ? b : `${b}/`;
+    if (normalized.startsWith('http://www.glenn.delahoy.com/')) {
+      baseCandidates.push(normalized.replace(/^http:\/\//i, 'https://'));
+    }
+    baseCandidates.push(normalized);
+  };
+  if (Array.isArray(rawUrlList)) {
+    for (const u of rawUrlList) {
+      if (Buffer.isBuffer(u)) pushBase(u.toString('utf8'));
+    }
+  } else if (Buffer.isBuffer(rawUrlList)) {
+    pushBase(rawUrlList.toString('utf8'));
+  }
+  pushBase(DEFAULT_WEBSEED_BASE);
+  const webseedBases = Array.from(new Set(baseCandidates));
+
+  const files = (meta?.info?.files || []).map((f) => ({
+    relPath: (f.path || []).map((p) => (Buffer.isBuffer(p) ? p.toString('utf8') : String(p))).join('/'),
+    length: Number(f.length) || 0,
+  }));
+
+  return {
+    webseedBases,
+    torrentName,
+    files,
+  };
+}
 
 function getSettingsPath(app) {
   return path.join(app.getPath('userData'), 'sdio-settings.json');
@@ -178,24 +485,16 @@ function getSdioStatus(app) {
 }
 
 async function resolveLatestSdioZipUrl() {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 9000);
   try {
-    const res = await fetch(OFFICIAL_SDIO_PAGE, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
-      signal: controller.signal,
-    });
-    if (!res.ok) return FALLBACK_SDIO_ZIP;
-    const html = await res.text();
-    const match = /https?:\/\/www\.glenn\.delahoy\.com\/downloads\/sdio\/SDIO_[^"'\s<>]+\.zip/i.exec(html) ||
+    const html = await fetchTextResilient(OFFICIAL_SDIO_PAGE, 9000);
+    const match =
+      /https?:\/\/www\.glenn\.delahoy\.com\/downloads\/sdio\/SDIO_[^"'\s<>]+\.zip/i.exec(html) ||
       /(\/downloads\/sdio\/SDIO_[^"'\s<>]+\.zip)/i.exec(html);
     if (match) {
       return match[0].startsWith('http') ? match[0] : `https://www.glenn.delahoy.com${match[1]}`;
     }
   } catch {
     // Fallback to known latest URL
-  } finally {
-    clearTimeout(timeout);
   }
   return FALLBACK_SDIO_ZIP;
 }
@@ -294,6 +593,152 @@ function getIndexSnapshot(indexesDir) {
   return map;
 }
 
+async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
+  logFn('Fetching official SDIO DriverPack manifest over HTTPS (no P2P/BitTorrent required)...');
+  const manifest = await fetchSdioWebSeedManifest();
+  const indexEntries = manifest.files.filter((f) => /^indexes\/SDIO\/[^/]+\.bin$/i.test(f.relPath));
+  if (indexEntries.length === 0) {
+    throw new Error('No DriverPack index (.bin) entries found in SDIO_Update manifest.');
+  }
+
+  const destIndexDir = path.join(sdioDir, 'indexes', 'SDIO');
+  fs.mkdirSync(destIndexDir, { recursive: true });
+
+  const expectedNames = new Set(indexEntries.map((e) => path.basename(e.relPath).toLowerCase()));
+  let removedOld = 0;
+  try {
+    for (const existingName of fs.readdirSync(destIndexDir)) {
+      if (/\.bin$/i.test(existingName) && !expectedNames.has(existingName.toLowerCase())) {
+        try {
+          fs.rmSync(path.join(destIndexDir, existingName), { force: true });
+          removedOld++;
+        } catch {
+          // Ignore remove error
+        }
+      }
+    }
+  } catch {
+    // Ignore readdir error
+  }
+
+  const toDownload = [];
+  for (const entry of indexEntries) {
+    const fileName = path.basename(entry.relPath);
+    const localPath = path.join(destIndexDir, fileName);
+    if (fs.existsSync(localPath)) {
+      try {
+        if (fs.statSync(localPath).size === entry.length) {
+          continue;
+        }
+      } catch {
+        // Re-download on stat error
+      }
+    }
+    toDownload.push(entry);
+  }
+
+  if (toDownload.length === 0) {
+    logFn(`All ${indexEntries.length} SDIO DriverPack indexes are already up to date (${removedOld} obsolete pruned).`);
+    return { downloaded: 0, total: indexEntries.length };
+  }
+
+  if (emitProgress) {
+    emitProgress({
+      type: 'step',
+      message: `Downloading ${toDownload.length} SDIO DriverPack index(es) via HTTPS WebSeed...`,
+    });
+  }
+
+  let cursor = 0;
+  let downloaded = 0;
+  const errors = [];
+  const concurrency = Math.min(6, toDownload.length);
+
+  async function worker() {
+    while (cursor < toDownload.length) {
+      const idx = cursor++;
+      const entry = toDownload[idx];
+      const fileName = path.basename(entry.relPath);
+      const localPath = path.join(destIndexDir, fileName);
+      const tmpPath = `${localPath}.tmp-${process.pid}-${idx}`;
+      const urls = manifest.webseedBases.map(
+        (base) => `${base}${encodeURIComponent(manifest.torrentName)}/${entry.relPath.split('/').map(encodeURIComponent).join('/')}`
+      );
+      try {
+        await downloadFileResilient(
+          urls,
+          tmpPath,
+          (p) => fs.existsSync(p) && fs.statSync(p).size === entry.length
+        );
+        fs.renameSync(tmpPath, localPath);
+        downloaded++;
+        if (downloaded % 15 === 0 || downloaded === toDownload.length) {
+          logFn(`Downloaded ${downloaded}/${toDownload.length} DriverPack index(es) over HTTPS...`);
+        }
+      } catch (err) {
+        try { fs.rmSync(tmpPath, { force: true }); } catch {}
+        errors.push(`${fileName}: ${formatNetworkError(err)}`);
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  if (downloaded === 0 && errors.length > 0) {
+    throw new Error(errors[0]);
+  }
+
+  logFn(
+    `HTTPS WebSeed sync finished (${downloaded} updated, ${indexEntries.length - toDownload.length} cached, ${indexEntries.length} total indexes).`
+  );
+  return { downloaded, total: indexEntries.length };
+}
+
+async function downloadDriverPackViaWebSeed(app, packName, fallbackDir, emitProgress) {
+  const status = getSdioStatus(app);
+  const safePackName = path.basename(packName);
+  const manifest = await fetchSdioWebSeedManifest();
+  const entry = manifest.files.find(
+    (f) =>
+      f.relPath.toLowerCase() === `drivers/${safePackName.toLowerCase()}` ||
+      path.basename(f.relPath).toLowerCase() === safePackName.toLowerCase()
+  );
+  if (!entry) {
+    throw new Error(`${safePackName} was not listed in the official SDIO HTTPS WebSeed manifest.`);
+  }
+
+  const targetDir = status.sdioDir ? path.join(status.sdioDir, 'drivers') : fallbackDir;
+  fs.mkdirSync(targetDir, { recursive: true });
+  const destPath = path.join(targetDir, safePackName);
+
+  if (verify7zFileHeader(destPath, entry.length)) {
+    return destPath;
+  }
+
+  const tmpPath = `${destPath}.part`;
+  const sizeMb = (entry.length / (1024 * 1024)).toFixed(1);
+  if (emitProgress) {
+    emitProgress({
+      type: 'log',
+      message: `Downloading ${safePackName} (${sizeMb} MB) via SDIO HTTPS WebSeed (no BitTorrent P2P)...`,
+    });
+  }
+
+  const urls = manifest.webseedBases.map(
+    (base) => `${base}${encodeURIComponent(manifest.torrentName)}/${entry.relPath.split('/').map(encodeURIComponent).join('/')}`
+  );
+  await downloadFileResilient(
+    urls,
+    tmpPath,
+    (p) => verify7zFileHeader(p, entry.length),
+    (m) => {
+      if (emitProgress) emitProgress({ type: 'log', message: m });
+    }
+  );
+  fs.renameSync(tmpPath, destPath);
+  return destPath;
+}
+
 async function syncSdioIndexes(app, emitProgress) {
   const status = getSdioStatus(app);
   if (!status.installed || !status.exePath || !status.sdioDir) {
@@ -302,36 +747,61 @@ async function syncSdioIndexes(app, emitProgress) {
 
   configureSdioCfg(status.sdioDir, true);
   const beforeMap = getIndexSnapshot(status.indexesDir);
+  const logs = [];
+  const log = (msg) => {
+    logs.push(msg);
+    if (emitProgress) emitProgress({ type: 'log', message: msg });
+  };
 
   if (emitProgress) {
     emitProgress({
       type: 'step',
-      message: 'Checking for new SDIO DriverPack indexes (activetorrent 0 -> checkupdates -> get indexes)...',
+      message: 'Checking for new SDIO DriverPack indexes via HTTPS WebSeed...',
     });
   }
 
-  const res = await runSdioScript({
-    exePath: status.exePath,
-    sdioDir: status.sdioDir,
-    scriptLines: [
-      'enableinstall off',
-      'verbose 384',
-      'logging on',
-      'activetorrent 0',
-      'checkupdates',
-      'get indexes',
-      'end',
-    ],
-    timeoutMs: 140000,
-    onLogLine: (line) => {
-      if (emitProgress) emitProgress({ type: 'log', message: `[SDIO] ${line}` });
-    },
-  });
-
+  let webseedError = null;
   try {
-    fs.rmSync(res.jobDir, { recursive: true, force: true });
-  } catch {
-    // Ignore cleanup error
+    await syncIndexesViaHttpsWebSeed(status.sdioDir, emitProgress, log);
+  } catch (err) {
+    webseedError = formatNetworkError(err);
+    log(`HTTPS WebSeed sync unavailable (${webseedError}); trying native SDIO engine fallback...`);
+  }
+
+  let fallbackLogs = [];
+  const afterHttps = getSdioStatus(app);
+  if (afterHttps.indexCount === 0 || webseedError) {
+    if (afterHttps.indexCount === 0) {
+      if (emitProgress) {
+        emitProgress({
+          type: 'step',
+          message: 'Attempting fallback index sync via SDIO native BitTorrent engine...',
+        });
+      }
+      const res = await runSdioScript({
+        exePath: status.exePath,
+        sdioDir: status.sdioDir,
+        scriptLines: [
+          'enableinstall off',
+          'verbose 384',
+          'logging on',
+          'activetorrent 0',
+          'checkupdates',
+          'get indexes',
+          'end',
+        ],
+        timeoutMs: 90000,
+        onLogLine: (line) => {
+          if (emitProgress) emitProgress({ type: 'log', message: `[SDIO] ${line}` });
+        },
+      });
+      fallbackLogs = res.logs || [];
+      try {
+        fs.rmSync(res.jobDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup error
+      }
+    }
   }
 
   const updated = getSdioStatus(app);
@@ -348,15 +818,14 @@ async function syncSdioIndexes(app, emitProgress) {
     }
   }
 
-  const failed = res.logs.some((l) => /indexes download failed|download failed|error/i.test(l)) && finalStatus.indexCount === 0;
   return {
-    success: finalStatus.indexCount > 0 && !failed,
+    success: finalStatus.indexCount > 0,
     newPacksFound: updatedIndexFiles.length > 0,
     updatedIndexFiles,
     status: finalStatus,
-    logs: res.logs,
+    logs: [...logs, ...fallbackLogs],
     error: finalStatus.indexCount === 0
-      ? 'SDIO could not download DriverPack indexes (BitTorrent/tracker may be blocked on this network). You can point PatchBay to an offline SDIO folder.'
+      ? `Could not download SDIO DriverPack indexes over HTTPS (${webseedError || 'network unreachable'}) or BitTorrent fallback. Check firewall/TLS access or click "Use Existing SDIO Folder".`
       : undefined,
   };
 }
@@ -410,62 +879,75 @@ async function setupSdio(app, { syncIndexes = true, emitProgress }) {
     throw new Error('Snappy Driver Installer Origin setup is only supported on Windows.');
   }
 
-  const existing = getSdioStatus(app);
-  let targetDir = existing.sdioDir || path.join(app.getPath('userData'), 'sdio');
-  fs.mkdirSync(targetDir, { recursive: true });
-
-  if (!existing.installed) {
-    const zipUrl = await resolveLatestSdioZipUrl();
+  const setupLogs = [];
+  const log = (msg, isStep = false) => {
+    setupLogs.push(msg);
     if (emitProgress) {
-      emitProgress({ type: 'step', message: `Downloading official SDIO package (${path.basename(zipUrl)})...` });
+      emitProgress({ type: isStep ? 'step' : 'log', message: msg });
     }
-
-    const zipPath = path.join(os.tmpdir(), `patchbay-sdio-${Date.now()}.zip`);
-    const dlRes = await fetch(zipUrl, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
-    });
-    if (!dlRes.ok || !dlRes.body) {
-      throw new Error(`Failed to download SDIO archive (HTTP ${dlRes.status}).`);
-    }
-
-    await pipeline(Readable.fromWeb(dlRes.body), fs.createWriteStream(zipPath));
-
-    if (emitProgress) {
-      emitProgress({ type: 'step', message: `Extracting SDIO to ${targetDir}...` });
-    }
-
-    await new Promise((resolve, reject) => {
-      const safeZip = zipPath.replace(/'/g, "''");
-      const safeDest = targetDir.replace(/'/g, "''");
-      execFile(
-        'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -Path '${safeZip}' -DestinationPath '${safeDest}' -Force`],
-        { windowsHide: true },
-        (err, _out, stderr) => {
-          try { fs.rmSync(zipPath, { force: true }); } catch {}
-          if (err) reject(new Error(stderr || err.message));
-          else resolve();
-        }
-      );
-    });
-
-    const detected = discoverSdioDir(app);
-    if (detected.sdioDir) {
-      targetDir = detected.sdioDir;
-    }
-    saveSettings(app, { sdioDir: targetDir, expertMode: true });
-    configureSdioCfg(targetDir, true);
-  }
-
-  if (syncIndexes) {
-    return syncSdioIndexes(app, emitProgress);
-  }
-
-  return {
-    success: true,
-    status: getSdioStatus(app),
-    logs: ['SDIO installation verified and Expert Mode enabled in sdio.cfg.'],
   };
+
+  try {
+    const existing = getSdioStatus(app);
+    let targetDir = existing.sdioDir || path.join(app.getPath('userData'), 'sdio');
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    if (!existing.installed) {
+      const zipUrl = await resolveLatestSdioZipUrl();
+      const candidateUrls = Array.from(new Set([zipUrl, FALLBACK_SDIO_ZIP]));
+      log(`Downloading official SDIO package (${path.basename(zipUrl)})...`, true);
+
+      const zipPath = path.join(os.tmpdir(), `patchbay-sdio-${Date.now()}.zip`);
+      await downloadFileResilient(
+        candidateUrls,
+        zipPath,
+        (p) => verifyZipFileHeader(p),
+        (m) => log(m, false)
+      );
+
+      log(`Extracting SDIO to ${targetDir}...`, true);
+
+      await new Promise((resolve, reject) => {
+        const safeZip = zipPath.replace(/'/g, "''");
+        const safeDest = targetDir.replace(/'/g, "''");
+        execFile(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -Path '${safeZip}' -DestinationPath '${safeDest}' -Force`],
+          { windowsHide: true },
+          (err, _out, stderr) => {
+            try { fs.rmSync(zipPath, { force: true }); } catch {}
+            if (err) reject(new Error(stderr || err.message));
+            else resolve();
+          }
+        );
+      });
+
+      const detected = discoverSdioDir(app);
+      if (detected.sdioDir) {
+        targetDir = detected.sdioDir;
+      }
+      saveSettings(app, { sdioDir: targetDir, expertMode: true });
+      configureSdioCfg(targetDir, true);
+    }
+
+    if (syncIndexes) {
+      const syncRes = await syncSdioIndexes(app, emitProgress);
+      return {
+        ...syncRes,
+        logs: [...setupLogs, ...(syncRes.logs || [])],
+      };
+    }
+
+    return {
+      success: true,
+      status: getSdioStatus(app),
+      logs: [...setupLogs, 'SDIO installation verified and Expert Mode enabled in sdio.cfg.'],
+    };
+  } catch (err) {
+    const enriched = err instanceof Error ? err : new Error(formatNetworkError(err));
+    enriched.sdioLogs = setupLogs;
+    throw enriched;
+  }
 }
 
 // ---- Parsers for SDIO Expert DeviceList & Human-Readable DriverPack Indexes ----
@@ -918,18 +1400,52 @@ async function runSdioExpertScan(app, wmiDrivers) {
   };
 }
 
-function launchSdioExpertGui(app) {
+async function launchSdioExpertGui(app) {
   const status = getSdioStatus(app);
   if (!status.installed || !status.exePath || !status.sdioDir) {
-    return false;
+    return {
+      success: false,
+      error: 'Snappy Driver Installer Origin executable was not found. Setup or select your SDIO folder first.',
+    };
   }
   configureSdioCfg(status.sdioDir, true);
-  spawn(status.exePath, ['-expertmode', '-showdrpnames1'], {
-    cwd: status.sdioDir,
-    detached: true,
-    stdio: 'ignore',
-  }).unref();
-  return true;
+
+  if (process.platform !== 'win32') {
+    return { success: false, error: 'SDIO Expert GUI is supported on Windows only.' };
+  }
+
+  const safeExe = status.exePath.replace(/'/g, "''");
+  const safeDir = status.sdioDir.replace(/'/g, "''");
+  const psCmd = `Start-Process -FilePath '${safeExe}' -ArgumentList @('-expertmode') -WorkingDirectory '${safeDir}'`;
+
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
+      { windowsHide: true },
+      (err, _out, stderr) => {
+        if (!err) {
+          resolve({ success: true });
+          return;
+        }
+        const msg = (stderr || err.message || '').trim();
+        // Fallback via Electron shell.openPath if PowerShell Start-Process fails
+        try {
+          const electron = require('electron');
+          if (electron?.shell?.openPath) {
+            electron.shell.openPath(status.exePath).then((openErr) => {
+              if (!openErr) resolve({ success: true });
+              else resolve({ success: false, error: openErr || msg });
+            });
+            return;
+          }
+        } catch {
+          // Ignore shell fallback error
+        }
+        resolve({ success: false, error: msg || 'Failed to launch SDIO Expert GUI.' });
+      }
+    );
+  });
 }
 
 module.exports = {
@@ -939,6 +1455,7 @@ module.exports = {
   setupSdio,
   syncSdioIndexes,
   autoCheckSdioPacks,
+  downloadDriverPackViaWebSeed,
   runSdioExpertScan,
   launchSdioExpertGui,
   compareVersions,

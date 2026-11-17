@@ -226,7 +226,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Checks your hardware IDs against official <strong className="text-white">SDIO DriverPack indexes</strong> using{' '}
+                  Checks your hardware IDs against official <strong className="text-white">SDIO DriverPack indexes</strong> over standard HTTPS WebSeed (no BitTorrent/P2P required) using{' '}
                   <code className="font-mono text-[#38BDF8]">-expertmode</code>, catching newer third-party, OEM, chipset, audio, and GPU drivers that Windows Update does not advertise.
                 </p>
 
@@ -309,7 +309,13 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                       <button
                         type="button"
                         disabled={sdioBusy}
-                        onClick={() => window.electronAPI?.launchSdioExpert()}
+                        onClick={async () => {
+                          setSdioError(null);
+                          const res = await window.electronAPI?.launchSdioExpert();
+                          if (res && typeof res === 'object' && !res.success && res.error) {
+                            setSdioError(`Could not launch SDIO Expert GUI: ${res.error}`);
+                          }
+                        }}
                         className="px-3 py-2 rounded font-mono text-[11px] font-medium bg-[#070D14] border border-emerald-500/35 hover:border-[#34D399] text-[#34D399] inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <SlidersHorizontal className="w-3.5 h-3.5" />
