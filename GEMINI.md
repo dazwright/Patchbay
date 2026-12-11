@@ -17,13 +17,15 @@ Keep **Core Code**, **Design**, and **Testing** changes decoupled unless the use
 | **Design / UI** | `src/components/`, `src/index.css`, `src/App.tsx` (layout/UI) | Owns layout, visual styling, CAD schematic theme, and interaction flows. Do not add PowerShell commands, filesystem access, or parsing logic inside UI components. |
 | **Testing** | `tests/` | Owns deterministic unit, contract, and UI component tests. Do not silently weaken assertions or alter production behavior just to make a test pass. |
 
-## 2. Git Branching Discipline
+## 2. Git Branching & Promotion Discipline (Staging -> Production)
 
-- Keep `main` always buildable and passing tests (pushes to `main` trigger `.github/workflows/build-windows.yml`).
-- Prefer short-lived topic branches per track:
+- **`main` is Production**: Never commit or push experimental work directly to `main`. Only promote tested changes from `develop` via Pull Request after all CI checks pass.
+- **`develop` is Staging**: Merge completed track branches here first. Pushing to `develop` runs the full CI gate and builds a downloadable **Staging Windows `.exe`** artifact (`PatchBay-Staging-Windows-Installer`) for real-machine testing before promoting to `main`.
+- **Track branches** (branch off `develop`):
   - `core/<topic>`
   - `design/<topic>`
   - `test/<topic>`
+- **Production releases**: Merging `develop` -> `main` builds the Production installer; tagging `v*` on `main` creates a GitHub Release.
 
 ## 3. Standard Verification Commands
 

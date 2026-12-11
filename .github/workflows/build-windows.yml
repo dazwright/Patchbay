@@ -3,21 +3,21 @@ name: Build Windows Installer (.exe)
 on:
   push:
     branches:
+      - develop
       - main
-      - master
     tags:
       - 'v*'
   pull_request:
     branches:
       - main
-      - master
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-windows:
+  verify:
+    name: Pre-Build Verification Gate
     runs-on: windows-latest
 
     steps:
@@ -28,17 +28,59 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+
+      - name: Verify Electron syntax
+        run: |
+          node -c electron/main.cjs
+          node -c electron/preload.cjs
+          node -c electron/sdio.cjs
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Run automated tests
+        run: npm test
+
+  build-windows:
+    name: Package Windows .exe (${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'Production' || 'Staging' }})
+    needs: verify
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
 
       - name: Build Vite frontend & Windows .exe (NSIS + Portable)
         run: npm run dist:win
 
-      - name: Upload Windows .exe Build Artifacts
+      - name: Upload Staging Windows .exe Artifacts
+        if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
-          name: PatchBay-Windows-Installer
+          name: PatchBay-Staging-Windows-Installer
+          path: |
+            release/*.exe
+            release/*.blockmap
+          if-no-files-found: error
+
+      - name: Upload Production Windows .exe Artifacts
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: PatchBay-Production-Windows-Installer
           path: |
             release/*.exe
             release/*.blockmap
