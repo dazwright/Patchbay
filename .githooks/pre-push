@@ -1,0 +1,35 @@
+#!/usr/bin/env sh
+# PatchBay pre-push safety gate:
+# 1. Blocks direct pushes to Production (main) unless ALLOW_MAIN_PUSH=1 is explicitly set.
+# 2. Runs Electron syntax checks, TypeScript type-check, and Vitest tests before pushing.
+
+set -e
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "${ALLOW_MAIN_PUSH:-0}" != "1" ]; then
+    echo ""
+    echo "================================================================"
+    echo " [PatchBay Guardrail] Direct push to Production (main) blocked!"
+    echo "================================================================"
+    echo " Push to 'develop' (or core/*, design/*, test/*) instead, verify"
+    echo " the green checks on GitHub Actions, and merge via Pull Request."
+    echo ""
+    echo " Emergency override: ALLOW_MAIN_PUSH=1 git push origin main"
+    echo "================================================================"
+    echo ""
+    exit 1
+  fi
+done
+
+echo "[PatchBay pre-push] Checking Electron syntax..."
+node -c electron/main.cjs
+node -c electron/preload.cjs
+node -c electron/sdio.cjs
+
+echo "[PatchBay pre-push] Running TypeScript check (npm run lint)..."
+node ./node_modules/typescript/bin/tsc --noEmit
+
+echo "[PatchBay pre-push] Running Vitest suite (npm test)..."
+node ./node_modules/vitest/vitest.mjs run
+
+echo "[PatchBay pre-push] All checks passed. Proceeding with push."
