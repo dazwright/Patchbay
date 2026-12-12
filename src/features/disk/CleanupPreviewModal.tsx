@@ -22,6 +22,7 @@ import {
   type CleanupSelectionSummary,
 } from '../../services/diskCleanerService';
 
+/** Props for {@link CleanupPreviewModal}. */
 interface CleanupPreviewModalProps {
   open: boolean;
   isElectron: boolean;
@@ -35,6 +36,11 @@ interface CleanupPreviewModalProps {
   onConfirm: () => void;
 }
 
+/**
+ * Modal safety gate displayed before live file deletion begins.
+ * Prefers exact `dryRunResult` totals when available and surfaces explicit
+ * warnings for Recycle Bin, Windows Update service pauses, and UAC prompts.
+ */
 export const CleanupPreviewModal: React.FC<CleanupPreviewModalProps> = ({
   open,
   isElectron,
@@ -55,6 +61,7 @@ export const CleanupPreviewModal: React.FC<CleanupPreviewModalProps> = ({
   const includesStaleDrivers = selectedSet.has('stale_driver_store');
   const includesWindowsUpdate = selectedSet.has('windows_update_cache');
 
+  // Prefer verified dry-run totals over initial scan estimates whenever present.
   const estimatedBytes =
     dryRunResult && dryRunResult.dryRun && dryRunResult.success
       ? dryRunResult.totalBytesFreed

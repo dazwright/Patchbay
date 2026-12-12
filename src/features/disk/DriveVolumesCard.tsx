@@ -12,6 +12,7 @@ import {
   type CleanupSelectionSummary,
 } from '../../services/diskCleanerService';
 
+/** Props for {@link DriveVolumesCard}. */
 interface DriveVolumesCardProps {
   payload: DiskScanPayload | null;
   selectionSummary: CleanupSelectionSummary;
@@ -19,18 +20,21 @@ interface DriveVolumesCardProps {
   onInspectDrive: (driveRoot: string) => void;
 }
 
+/** Maps drive fullness percentage to CAD alert colors (>=90% critical rose, >=75% amber). */
 function getUsageBarColor(percent: number): string {
   if (percent >= 90) return 'bg-rose-400';
   if (percent >= 75) return 'bg-[#FBBF24]';
   return 'bg-[#38BDF8]';
 }
 
+/** Matching foreground text color for drive free-space percentage readouts. */
 function getUsageTextColor(percent: number): string {
   if (percent >= 90) return 'text-rose-400';
   if (percent >= 75) return 'text-[#FBBF24]';
   return 'text-[#38BDF8]';
 }
 
+/** Displays reclaimable space KPIs alongside capacity bars for every fixed local drive. */
 export const DriveVolumesCard: React.FC<DriveVolumesCardProps> = ({
   payload,
   selectionSummary,

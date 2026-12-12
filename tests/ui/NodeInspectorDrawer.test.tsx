@@ -1,3 +1,11 @@
+/**
+ * @fileoverview UI safety-gate tests for `NodeInspectorDrawer`.
+ *
+ * Verifies that drivers with a verified 64-char SHA-256 digest can patch
+ * immediately, whereas mismatched digests block installation behind the
+ * explicit risk-acknowledgment modal and disabled confirmation button.
+ */
+
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +30,7 @@ const idlePipeline: ExecutionPipelineState = {
   logs: [],
 };
 
+/** Builds a verified baseline `DriverItem` fixture with optional per-test overrides. */
 function makeDriver(overrides: Partial<DriverItem> = {}): DriverItem {
   return {
     id: 'gpu-01',

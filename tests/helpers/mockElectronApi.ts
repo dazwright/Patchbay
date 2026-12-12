@@ -1,6 +1,15 @@
+/**
+ * @fileoverview Shared `window.electronAPI` mock factory for offline Vitest UI tests.
+ *
+ * Keeps every IPC method from `src/types/electron.d.ts` stubbed with safe,
+ * deterministic defaults so React component tests never touch real WMI,
+ * `pnputil.exe`, SDIO, or the Windows filesystem.
+ */
+
 import { vi } from 'vitest';
 import type { ElectronAPI, SdioStatus } from '../../src/types/electron';
 
+/** Baseline healthy SDIO status fixture reused across UI test suites. */
 export const defaultMockSdioStatus: SdioStatus = {
   installed: true,
   sdioDir: 'C:\\SDIO',
@@ -15,6 +24,11 @@ export const defaultMockSdioStatus: SdioStatus = {
   lastIndexSync: '2026-12-01T10:00:00.000Z',
 };
 
+/**
+ * Creates a complete `ElectronAPI` test double with Vitest spies for every
+ * IPC channel. Pass `overrides` to simulate specific scan results, failures,
+ * or UAC cancellations.
+ */
 export function createMockElectronApi(overrides: Partial<ElectronAPI> = {}): ElectronAPI {
   return {
     isElectron: true,

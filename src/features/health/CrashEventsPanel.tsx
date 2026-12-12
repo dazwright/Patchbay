@@ -20,12 +20,15 @@ import {
   type NewIgnoredHealthRule,
 } from '../../services/driverHealthService';
 
+/** Deep-link filter payload passed when jumping from a "What To Do Next" action card. */
 export interface ExternalCrashFilter {
   source: 'all' | DriverCrashSource;
   query: string;
+  /** Monotonic timestamp token so re-clicking the same action card still re-triggers filtering. */
   token: number;
 }
 
+/** Props for {@link CrashEventsPanel}. */
 interface CrashEventsPanelProps {
   events: DriverCrashEvent[];
   lookbackDays: number;
@@ -34,6 +37,7 @@ interface CrashEventsPanelProps {
   onIgnoreRule?: (rule: NewIgnoredHealthRule) => void;
 }
 
+/** Plain-English display labels for each monitored Windows Event Log crash source. */
 const SOURCE_LABELS: Record<DriverCrashSource, string> = {
   display_tdr: 'Graphics Freeze',
   kernel_pnp: 'Driver Load Error',
@@ -52,6 +56,7 @@ const LEVEL_BADGE_CLASSES: Record<DriverCrashEvent['level'], string> = {
   info: 'border-sky-500/30 bg-sky-500/10 text-[#38BDF8]',
 };
 
+/** Formats an ISO-8601 Event Log timestamp into a compact local date/time label. */
 function formatEventTime(iso: string): string {
   try {
     return new Date(iso).toLocaleString(undefined, {
@@ -65,6 +70,11 @@ function formatEventTime(iso: string): string {
   }
 }
 
+/**
+ * Interactive crash log explorer supporting source pill filtering, full-text
+ * search, automatic grouping of repeated culprit events vs. chronological
+ * timeline view, raw Windows Event Log message expansion, and Ignore rules.
+ */
 export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
   events,
   lookbackDays,
@@ -79,6 +89,8 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
   const [showAllInGroup, setShowAllInGroup] = useState<Record<string, boolean>>({});
   const [viewModeOverride, setViewModeOverride] = useState<'grouped' | 'timeline' | null>(null);
 
+  // Apply deep-link filter requests from RecommendedActionsPanel and switch to
+  // Timeline mode so every matching occurrence is immediately visible.
   useEffect(() => {
     if (!externalFilter) return;
     setSelectedSource(externalFilter.source);

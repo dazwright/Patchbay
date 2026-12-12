@@ -7,11 +7,13 @@ import React from 'react';
 import { Activity, AlertTriangle, FileWarning, HardDrive, ShieldCheck } from 'lucide-react';
 import type { DriverHealthScanPayload, HealthSeverity } from '../../types/health';
 
+/** Props for {@link StabilityScoreCard}. */
 interface StabilityScoreCardProps {
   payload: DriverHealthScanPayload | null;
   isScanning: boolean;
 }
 
+/** CAD Blueprint palette tokens mapped to each host health severity tier. */
 const SEVERITY_STYLES: Record<
   HealthSeverity,
   { stroke: string; badge: string; label: string; text: string }
@@ -44,6 +46,7 @@ const SCAN_STATUS_LABELS: Record<DriverHealthScanPayload['status'], string> = {
   not_implemented: 'Coming Soon',
 };
 
+/** Formats the last health scan timestamp into a compact local `HH:MM:SS` readout. */
 function formatScanTime(iso?: string): string {
   if (!iso) return '—';
   try {
@@ -57,6 +60,12 @@ function formatScanTime(iso?: string): string {
   }
 }
 
+/**
+ * Renders the 3-column PC Health hero strip:
+ *   1. Circular SVG 0–100 stability score gauge
+ *   2. Four KPI counters (Hardware Errors, Driver Crashes, Graphics Freezes, Blue Screens)
+ *   3. Auditable point-deduction breakdown explaining why points were subtracted
+ */
 export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload, isScanning }) => {
   const summary = payload?.summary;
   const isUnavailable = payload?.status === 'unavailable';
@@ -71,6 +80,7 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
       }
     : SEVERITY_STYLES[severity];
 
+  // SVG ring geometry: strokeDashoffset sweeps clockwise from 100% (0 offset) down to 0%.
   const radius = 40;
   const circumference = 2 * Math.PI * radius;
   const strokeOffset = isUnavailable

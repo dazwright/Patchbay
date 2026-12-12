@@ -14,10 +14,16 @@ import {
 
 type DriverUpdatesController = ReturnType<typeof useDriverUpdates>;
 
+/** Props for {@link DriverUpdatesView}, wired to `useDriverUpdates` in `App.tsx`. */
 interface DriverUpdatesViewProps {
   controller: DriverUpdatesController;
 }
 
+/**
+ * Section 01 split-screen workspace pairing the interactive PCIe/bus topology
+ * canvas (left) with the CAD driver inspector / live execution console (right)
+ * and the SDIO / Rollback / WMI utility modal.
+ */
 export const DriverUpdatesView: React.FC<DriverUpdatesViewProps> = ({ controller }) => {
   const {
     isElectron,

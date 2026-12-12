@@ -23,10 +23,16 @@ import { DiskCleanerView } from './features/disk/DiskCleanerView';
 
 const STORAGE_SECTION_KEY = 'patchbay_active_section_v1';
 
+/** Type guard validating persisted active-tab values read from `localStorage`. */
 function isValidSection(value: unknown): value is PatchBaySection {
   return value === 'updates' || value === 'health' || value === 'disk';
 }
 
+/**
+ * Top-level PatchBay shell that initializes all three section controllers
+ * (`useDriverUpdates`, `useDriverHealth`, `useDiskCleaner`) at the root so
+ * switching tabs preserves scan results and cross-links seamlessly.
+ */
 export default function App() {
   const [activeSection, setActiveSection] = useState<PatchBaySection>(() => {
     try {
@@ -46,6 +52,8 @@ export default function App() {
     }
   }, [activeSection]);
 
+  // Keep all three section controllers mounted at root level so tab switching
+  // never discards live scan telemetry or cancels active background syncs.
   const driverUpdates = useDriverUpdates();
   const driverHealth = useDriverHealth(driverUpdates.drivers);
   const diskCleaner = useDiskCleaner();
@@ -55,6 +63,7 @@ export default function App() {
       ? formatBytes(diskCleaner.payload.totalReclaimableBytes)
       : undefined;
 
+  /** Cross-section deep link: selects a driver node in Section 01 and switches tabs. */
   const handleJumpToDriver = (driverId: string) => {
     driverUpdates.handleSelectLinkedDriver(driverId);
     setActiveSection('updates');

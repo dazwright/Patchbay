@@ -23,6 +23,7 @@ import type { SdioStatus, SdioProgressEvent } from '../types/electron';
 import { parsePowerShellDriverExport } from '../services/hardwareScanner';
 import { downloadWindowsInstaller } from '../services/localAgent';
 
+/** Props for {@link RollbackAndWmiModal}. */
 interface RollbackAndWmiModalProps {
   initialTab: 'rollback' | 'wmi' | 'sdio';
   node: DriverItem;
@@ -33,6 +34,12 @@ interface RollbackAndWmiModalProps {
   onSdioSynced: () => Promise<void> | void;
 }
 
+/**
+ * Modal dialog providing three utility workflows:
+ *   - **SDIO (`sdio`)**: Download/sync SDIO DriverPack indexes or point to an existing folder.
+ *   - **Rollback (`rollback`)**: Copy `pnputil`/Restore Point/winget commands or open Device Manager.
+ *   - **WMI Source (`wmi`)**: Paste/upload PowerShell `Win32_PnPSignedDriver` JSON in browser preview mode.
+ */
 export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
   initialTab,
   node,
@@ -42,6 +49,8 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
   onImportWmiDrivers,
   onSdioSynced,
 }) => {
+  // In Electron desktop mode, hardware is scanned natively via IPC so default
+  // away from the browser-only manual WMI JSON import tab.
   const [tab, setTab] = useState<'rollback' | 'wmi' | 'sdio'>(
     isElectron && initialTab === 'wmi' ? 'sdio' : initialTab
   );
@@ -78,12 +87,14 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
   const restorePointCmd = `Checkpoint-Computer -Description "PatchBay-Pre-${node.infFile}" -RestorePointType "APPLICATION_INSTALL"`;
   const wmiDumpCmd = `Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceName -ne $null } | Select-Object DeviceName, DriverVersion, DriverDate, Manufacturer, HardWareID, DeviceClass, InfName | ConvertTo-Json -Depth 2 | Set-Clipboard`;
 
+  /** Copies a PowerShell or winget snippet to the clipboard with transient visual confirmation. */
   const copyText = (key: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedCmd(key);
     setTimeout(() => setCopiedCmd(null), 1800);
   };
 
+  /** Parses pasted PowerShell `Win32_PnPSignedDriver` JSON and loads it into Section 01. */
   const handleImport = () => {
     setError(null);
     const parsed = parsePowerShellDriverExport(rawJson);
@@ -95,6 +106,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
     onClose();
   };
 
+  /** Reads an uploaded `.json`/`.txt` WMI export file and imports parsed drivers into Section 01. */
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -111,6 +123,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
     reader.readAsText(file);
   };
 
+  /** Bootstraps SDIO (when uninstalled) or refreshes `.bin` DriverPack indexes, then triggers a rescan. */
   const handleSetupOrSyncSdio = async (isInitialSetup: boolean) => {
     if (!isElectron || !window.electronAPI) return;
     setSdioBusy(true);
@@ -141,6 +154,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
     }
   };
 
+  /** Lets the user point PatchBay to a pre-existing local SDIO folder via a native OS picker. */
   const handleSelectSdioFolder = async () => {
     if (!isElectron || !window.electronAPI?.selectSdioFolder) return;
     setSdioError(null);

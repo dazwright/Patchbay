@@ -17,8 +17,10 @@ import {
 import { PatchBayLogo } from './PatchBayLogo';
 import { SystemSpecs } from '../types/driver';
 
+/** Active workspace section identifiers shown in the top segmented switcher. */
 export type PatchBaySection = 'updates' | 'health' | 'disk';
 
+/** Props for {@link TopTelemetryBar}. */
 interface TopTelemetryBarProps {
   activeSection: PatchBaySection;
   onSelectSection: (section: PatchBaySection) => void;
@@ -38,6 +40,10 @@ interface TopTelemetryBarProps {
   onRescan: () => void;
 }
 
+/**
+ * Persistent top application bar with PatchBay branding, 3-section navigation
+ * tabs with live telemetry badges, OS build readout, and Section 01 action buttons.
+ */
 export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   activeSection,
   onSelectSection,

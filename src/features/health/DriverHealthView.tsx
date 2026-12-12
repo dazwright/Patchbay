@@ -33,15 +33,23 @@ import { MinidumpsPanel } from './MinidumpsPanel';
 
 type HealthSubTab = 'faults' | 'events' | 'dumps';
 
+/** Props for {@link DriverHealthView}, wired to `useDriverHealth` in `App.tsx`. */
 interface DriverHealthViewProps {
   controller: DriverHealthController;
   specs: SystemSpecs;
   driverCount: number;
   drivers?: DriverItem[];
+  /** Navigates back to Section 01 (Driver Updates). */
   onJumpToUpdates: () => void;
+  /** Jumps directly to Section 01 and selects the matching driver node. */
   onJumpToDriver: (driverId: string) => void;
 }
 
+/**
+ * Top-level Section 02 workspace displaying the 0–100 stability score gauge,
+ * plain-English prioritized action plan, and tabbed PnP faults, Event Log
+ * crashes, and Blue Screen minidump diagnostics.
+ */
 export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
   controller,
   specs,
@@ -105,9 +113,11 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
     setActiveTab(tab);
   };
 
+  /** Switches to Recent Crashes, applies a deep-link filter, and scrolls into view. */
   const handleInspectEvents = (source: DriverCrashSource, query: string) => {
     setUserPickedTab(true);
     setActiveTab('events');
+    // Unique `token` guarantees re-applying the filter even if source/query repeat.
     setExternalCrashFilter({ source, query, token: Date.now() });
     detailsSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   };

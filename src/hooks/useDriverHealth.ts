@@ -17,6 +17,7 @@ import {
 
 const STORAGE_IGNORED_HEALTH_KEY = 'patchbay_ignored_health_rules_v1';
 
+/** Loads user-dismissed health rules from `localStorage`, filtering out malformed entries. */
 function loadIgnoredRules(): IgnoredHealthRule[] {
   try {
     const raw = localStorage.getItem(STORAGE_IGNORED_HEALTH_KEY);
@@ -37,11 +38,13 @@ function loadIgnoredRules(): IgnoredHealthRule[] {
   }
 }
 
+/** Options controlling initial lookback window and auto-scan behavior for {@link useDriverHealth}. */
 export interface UseDriverHealthOptions {
   initialLookbackDays?: number;
   autoScan?: boolean;
 }
 
+/** Public state and actions exposed by {@link useDriverHealth} to PC Health views. */
 export interface DriverHealthController {
   isElectron: boolean;
   lookbackDays: number;
@@ -62,6 +65,13 @@ export interface DriverHealthController {
   clearIgnoredRules: () => void;
 }
 
+/**
+ * Manages Section 2 (Driver Health & Stability Diagnostics):
+ *   - Scans PnP faults, Event Log crash history, and `C:\Windows\Minidump` files
+ *   - Cross-links detected faults/crashes to Section 1 `DriverItem` entries
+ *   - Applies and persists user-ignored rules (recomputing the stability score)
+ *   - Dispatches optional UAC-elevated `pnputil.exe /restart-device` repairs
+ */
 export function useDriverHealth(
   drivers: DriverItem[],
   options: UseDriverHealthOptions = {}
@@ -85,11 +95,15 @@ export function useDriverHealth(
     }
   }, [ignoredRules]);
 
+  // Keep a ref to the latest Section 1 driver list so preview scans read fresh
+  // drivers without adding `drivers` to `runHealthScan`'s dependency array.
   const driversRef = useRef(drivers);
   driversRef.current = drivers;
 
+  // Monotonic counter ignores stale responses if the user switches lookback windows rapidly.
   const scanSeqRef = useRef(0);
 
+  /** Executes a read-only Windows Event Log, PnP fault, and Minidump health scan. */
   const runHealthScan = useCallback(
     async (overrideLookbackDays?: number): Promise<DriverHealthScanPayload | null> => {
       const days = overrideLookbackDays ?? lookbackDays;
@@ -145,6 +159,7 @@ export function useDriverHealth(
     [isElectron, lookbackDays]
   );
 
+  /** Updates the Event Log / Minidump lookback window (e.g., 7, 30, 90 days) and re-scans. */
   const changeLookbackDays = useCallback(
     (days: number) => {
       setLookbackDays(days);
@@ -153,6 +168,7 @@ export function useDriverHealth(
     [runHealthScan]
   );
 
+  /** Triggers an elevated `pnputil.exe /restart-device` call and refreshes health on success. */
   const restartDevice = useCallback(
     async (deviceId: string): Promise<RestartDeviceResult> => {
       setRestartingDeviceId(deviceId);
@@ -197,6 +213,7 @@ export function useDriverHealth(
     setLastRestartResult(null);
   }, []);
 
+  /** Adds a persistent ignore rule so known benign events stop affecting the score. */
   const ignoreHealthRule = useCallback((rule: NewIgnoredHealthRule) => {
     setIgnoredRules((prev) => {
       if (prev.some((item) => item.id === rule.id)) return prev;
@@ -204,10 +221,12 @@ export function useDriverHealth(
     });
   }, []);
 
+  /** Removes a previously ignored rule so matching events/faults are counted again. */
   const restoreHealthRule = useCallback((ruleId: string) => {
     setIgnoredRules((prev) => prev.filter((item) => item.id !== ruleId));
   }, []);
 
+  /** Restores all ignored health rules in one action. */
   const clearIgnoredRules = useCallback(() => {
     setIgnoredRules([]);
   }, []);

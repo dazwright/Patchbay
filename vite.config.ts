@@ -1,3 +1,14 @@
+/**
+ * @fileoverview Vite build and dev-server configuration for PatchBay.
+ *
+ * Supports two build targets via `--mode`:
+ *   - **Default (`web` / PWA)**: Uses `/` base path, registers the Workbox PWA
+ *     service worker (`vite-plugin-pwa`), and sets `__ELECTRON_BUILD__ = false`.
+ *   - **Electron (`--mode electron`)**: Uses relative `./` asset paths for
+ *     `BrowserWindow.loadFile`, omits the PWA service worker, and compiles
+ *     `__ELECTRON_BUILD__ = true` so sample/preview fallbacks are stripped out.
+ */
+
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';

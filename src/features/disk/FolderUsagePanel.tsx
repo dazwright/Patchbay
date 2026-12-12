@@ -19,6 +19,7 @@ import {
 import type { DriveVolume, FolderUsageNode } from '../../types/disk';
 import { formatBytes } from '../../services/diskCleanerService';
 
+/** Props for {@link FolderUsagePanel}. */
 interface FolderUsagePanelProps {
   volumes: DriveVolume[];
   folderUsage: FolderUsageNode | null;
@@ -29,8 +30,13 @@ interface FolderUsagePanelProps {
   onAnalyzeFolder: (rootPath: string, maxDepth?: number) => void;
 }
 
+/** Allowed directory recursion depths exposed in the UI (bounded by main-process caps). */
 const DEPTH_OPTIONS = [1, 2, 3] as const;
 
+/**
+ * Interactive read-only folder size explorer with drive shortcuts, depth
+ * selector, live async progress streaming, and subfolder drill-down.
+ */
 export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
   volumes,
   folderUsage,
@@ -44,6 +50,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
   const [pathInput, setPathInput] = useState<string>(analyzingFolderPath || defaultPath);
   const [depth, setDepth] = useState<number>(2);
 
+  // Keep the path input synced when the user clicks "Inspect Folders" on a drive card.
   useEffect(() => {
     if (analyzingFolderPath) {
       setPathInput(analyzingFolderPath);

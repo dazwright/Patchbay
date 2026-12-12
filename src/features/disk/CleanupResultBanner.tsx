@@ -17,6 +17,7 @@ import {
 import type { DiskCleanupResult, DiskProgressEvent } from '../../types/disk';
 import { formatBytes } from '../../services/diskCleanerService';
 
+/** Props for {@link CleanupResultBanner}. */
 interface CleanupResultBannerProps {
   isDryRunning: boolean;
   isCleaning: boolean;
@@ -26,6 +27,10 @@ interface CleanupResultBannerProps {
   onDismiss: () => void;
 }
 
+/**
+ * Status banner rendered above drive telemetry to show live progress during a
+ * dry run or cleanup, followed by a dismissible summary and expandable raw log.
+ */
 export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
   isDryRunning,
   isCleaning,
@@ -58,6 +63,7 @@ export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
     );
   }
 
+  // Live cleanup results take precedence over any earlier dry-run preview.
   const activeResult = lastCleanupResult ?? lastDryRunResult;
   if (!activeResult) return null;
 

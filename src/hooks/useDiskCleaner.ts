@@ -23,10 +23,13 @@ import {
   type CleanupSelectionSummary,
 } from '../services/diskCleanerService';
 
+/** Options controlling initial hook behavior when mounting the Disk Cleaner tab. */
 export interface UseDiskCleanerOptions {
+  /** When `true` (default), kicks off a non-elevated disk scan on mount. */
   autoScan?: boolean;
 }
 
+/** Public state and actions exposed by {@link useDiskCleaner} to Disk Cleaner views. */
 export interface DiskCleanerController {
   isElectron: boolean;
   payload: DiskScanPayload | null;
@@ -58,6 +61,14 @@ export interface DiskCleanerController {
   clearCleanupResults: () => void;
 }
 
+/**
+ * Manages the complete Disk Usage & Safe Cleaner workflow:
+ *   - Runs non-elevated (and optional admin-elevated) storage scans
+ *   - Tracks allowlisted category & per-item selections (never raw delete paths)
+ *   - Executes read-only folder size inspection (`analyzeFolder`)
+ *   - Enforces preview-first `runDryRun` before live `executeCleanup`
+ *   - Strictly blocks preview/sample data when built for Electron (`__ELECTRON_BUILD__`)
+ */
 export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleanerController {
   const { autoScan = true } = options;
   const isElectron = typeof window !== 'undefined' && !!window.electronAPI?.isElectron;
@@ -84,6 +95,8 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
   const [lastDryRunResult, setLastDryRunResult] = useState<DiskCleanupResult | null>(null);
   const [lastCleanupResult, setLastCleanupResult] = useState<DiskCleanupResult | null>(null);
 
+  // Monotonic sequence counters discard stale async responses if the user
+  // triggers overlapping scans or switches folders before an earlier walk finishes.
   const scanSeqRef = useRef(0);
   const folderSeqRef = useRef(0);
   const isAnalyzingFolderRef = useRef(false);
@@ -93,6 +106,8 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
   useEffect(() => {
     if (!isElectron || !window.electronAPI?.onDiskProgress) return;
     const unsubscribe = window.electronAPI.onDiskProgress((event) => {
+      // Folder-usage progress events have no `categoryId`; route them to the
+      // folder panel banner instead of polluting cleanup execution logs.
       if (isAnalyzingFolderRef.current && !event.categoryId) {
         setFolderProgressMessage(event.message);
         return;
@@ -102,6 +117,11 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
     return unsubscribe;
   }, [isElectron]);
 
+  /**
+   * Scans host volumes and allowlisted cleanup categories.
+   * When `includeAdminFolders` is `true`, prompts UAC once to measure locked
+   * system folders (`C:\Windows\Temp`, `SoftwareDistribution\Download`, etc.).
+   */
   const runDiskScan = useCallback(
     async (opts?: { includeAdminFolders?: boolean }): Promise<DiskScanPayload | null> => {
       const includeAdminFolders = Boolean(opts?.includeAdminFolders);
@@ -117,6 +137,8 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
             ? await window.electronAPI.scanDiskUsage({ includeAdminFolders: true })
             : await window.electronAPI.scanDiskUsage();
         } else if (__ELECTRON_BUILD__) {
+          // Never fall back to sample data inside the packaged Windows .exe if
+          // the preload bridge is missing; surface an honest error instead.
           result = {
             scannedAt: new Date().toISOString(),
             status: 'unavailable',
@@ -154,6 +176,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
     [isElectron]
   );
 
+  /** Toggles an allowlisted category checkbox and invalidates any stale dry-run preview. */
   const toggleCategory = useCallback((categoryId: CleanupCategoryId) => {
     setLastDryRunResult(null);
     setSelectedCategoryIds((prev) =>
@@ -161,6 +184,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
     );
   }, []);
 
+  /** Toggles an individual sub-item (e.g., a single `oemXX.inf` or `.7z` pack) within a category. */
   const toggleCategoryItem = useCallback(
     (categoryId: CleanupCategoryId, itemId: string) => {
       setLastDryRunResult(null);
@@ -175,6 +199,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
     []
   );
 
+  /** Resets selection back to categories marked `defaultSelected` (safe, low-risk defaults). */
   const selectSafeDefaults = useCallback(() => {
     if (!payload) return;
     setLastDryRunResult(null);
@@ -182,11 +207,13 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
     setSelectedItemIds(getDefaultSelectedItemIds(payload.categories));
   }, [payload]);
 
+  /** Clears all selected cleanup categories. */
   const clearSelection = useCallback(() => {
     setLastDryRunResult(null);
     setSelectedCategoryIds([]);
   }, []);
 
+  /** Runs a read-only recursive size breakdown for a user-chosen folder or drive root. */
   const analyzeFolder = useCallback(
     async (rootPath: string, maxDepth = 2): Promise<FolderUsageNode | null> => {
       const trimmed = rootPath.trim();
@@ -243,6 +270,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
     setFolderError(null);
   }, []);
 
+  /** Computes an exact `dryRun: true` preview before the user confirms deletion. */
   const runDryRun = useCallback(async (): Promise<DiskCleanupResult | null> => {
     if (!payload) return null;
     const request = buildCleanupRequest(
@@ -295,6 +323,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
     }
   }, [isElectron, payload, selectedCategoryIds, selectedItemIds]);
 
+  /** Executes the confirmed cleanup (`dryRun: false`) and refreshes disk metrics afterward. */
   const executeCleanup = useCallback(async (): Promise<DiskCleanupResult | null> => {
     if (!payload) return null;
     const request = buildCleanupRequest(

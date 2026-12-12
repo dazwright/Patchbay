@@ -17,14 +17,21 @@ import {
 } from 'lucide-react';
 import type { FaultingDevice } from '../../types/health';
 
+/** Props for {@link FaultingDevicesPanel}. */
 interface FaultingDevicesPanelProps {
   devices: FaultingDevice[];
   isElectron: boolean;
+  /** Device instance ID currently executing an elevated restart, or `null` when idle. */
   restartingDeviceId: string | null;
   onRestartDevice: (deviceId: string) => void;
   onJumpToDriver: (driverId: string) => void;
 }
 
+/**
+ * Renders every Plug-and-Play device reporting a non-zero `ConfigManagerErrorCode`
+ * with plain-English explanation, remediation steps, expandable technical details,
+ * Section 01 driver cross-link, and UAC-elevated device restart trigger.
+ */
 export const FaultingDevicesPanel: React.FC<FaultingDevicesPanelProps> = ({
   devices,
   isElectron,

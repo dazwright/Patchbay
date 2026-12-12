@@ -31,6 +31,7 @@ import type {
 } from '../../services/driverHealthService';
 import type { DriverCrashSource } from '../../types/health';
 
+/** Props for {@link RecommendedActionsPanel}. */
 interface RecommendedActionsPanelProps {
   actions: HealthActionItem[];
   totalCrashEvents: number;
@@ -51,6 +52,7 @@ interface RecommendedActionsPanelProps {
   onOpenSystemProtection: () => void;
 }
 
+/** Visual badge and border classes for each triage priority tier. */
 const PRIORITY_META: Record<
   ActionPriority,
   { label: string; badgeClass: string; borderClass: string }
@@ -72,6 +74,7 @@ const PRIORITY_META: Record<
   },
 };
 
+/** Formats an ISO timestamp for action-card "Last seen" and ignored-rule captions. */
 function formatShortDate(iso?: string): string {
   if (!iso) return '';
   try {
@@ -86,6 +89,11 @@ function formatShortDate(iso?: string): string {
   }
 }
 
+/**
+ * Prioritized triage card list ("What To Do Next") that translates raw PnP
+ * faults, grouped Event Log crashes, and minidumps into plain-English guidance
+ * with direct fix buttons and a reversible Ignored Drivers drawer.
+ */
 export const RecommendedActionsPanel: React.FC<RecommendedActionsPanelProps> = ({
   actions,
   totalCrashEvents,

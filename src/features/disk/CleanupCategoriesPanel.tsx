@@ -27,6 +27,7 @@ import {
 
 type RiskFilter = 'all' | CleanupRiskTier;
 
+/** Props for {@link CleanupCategoriesPanel}. */
 interface CleanupCategoriesPanelProps {
   categories: CleanupCategory[];
   selectedCategoryIds: CleanupCategoryId[];
@@ -46,6 +47,7 @@ interface CleanupCategoriesPanelProps {
   onOpenConfirmModal: () => void;
 }
 
+/** Visual badge styling and plain-English labels for each cleanup risk tier. */
 const RISK_META: Record<
   CleanupRiskTier,
   { label: string; badgeClass: string; icon: React.ReactNode }
@@ -67,6 +69,12 @@ const RISK_META: Record<
   },
 };
 
+/**
+ * Interactive checklist of server-allowlisted cleanup categories.
+ * Supports filtering by safety tier, expanding per-item checklists (such as
+ * unused `oemXX.inf` backups and cached SDIO `.7z` packs), and triggering
+ * preview-first dry runs before real cleanup.
+ */
 export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
   categories,
   selectedCategoryIds,
@@ -182,6 +190,8 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
             const chosenItemIds = selectedItemIds[cat.id] ?? items.map((i) => i.id);
             const chosenItemSet = new Set(chosenItemIds);
 
+            // For item-granular categories (stale Driver Store / SDIO packs),
+            // compute displayed size & count strictly from checked sub-items.
             const effectiveBytes =
               items.length > 0 && isSelected
                 ? items

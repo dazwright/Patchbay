@@ -30,12 +30,18 @@ import { CleanupResultBanner } from './CleanupResultBanner';
 
 type DiskSubTab = 'cleanup' | 'folders';
 
+/** Props for {@link DiskCleanerView}, wired to `useDiskCleaner` in `App.tsx`. */
 interface DiskCleanerViewProps {
   controller: DiskCleanerController;
   specs: SystemSpecs;
+  /** Navigates back to Section 01 (Driver Updates). */
   onJumpToUpdates: () => void;
 }
 
+/**
+ * Top-level Section 03 workspace combining drive volume telemetry, allowlisted
+ * cleanup categories, read-only folder breakdown, and the preview-first modal.
+ */
 export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
   controller,
   specs,
@@ -78,11 +84,13 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
   const volumes = payload?.volumes ?? [];
   const warnings = payload?.warnings ?? [];
 
+  /** Switches to Folder Breakdown and immediately analyzes the clicked drive root. */
   const handleInspectDrive = (driveRoot: string) => {
     setActiveTab('folders');
     void analyzeFolder(driveRoot, 2);
   };
 
+  /** Closes the confirmation dialog before running live cleanup so progress shows in the banner. */
   const handleConfirmCleanup = async () => {
     setConfirmOpen(false);
     await executeCleanup();
