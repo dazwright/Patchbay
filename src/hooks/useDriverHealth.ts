@@ -8,9 +8,34 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DriverItem } from '../types/driver';
 import type { DriverHealthScanPayload, RestartDeviceResult } from '../types/health';
 import {
+  applyIgnoredHealthRules,
   correlateHealthWithDrivers,
   getPreviewDriverHealthPayload,
+  type IgnoredHealthRule,
+  type NewIgnoredHealthRule,
 } from '../services/driverHealthService';
+
+const STORAGE_IGNORED_HEALTH_KEY = 'patchbay_ignored_health_rules_v1';
+
+function loadIgnoredRules(): IgnoredHealthRule[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_IGNORED_HEALTH_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is IgnoredHealthRule =>
+        !!item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.label === 'string' &&
+        typeof item.source === 'string' &&
+        typeof item.matchKey === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
 
 export interface UseDriverHealthOptions {
   initialLookbackDays?: number;
@@ -21,6 +46,9 @@ export interface DriverHealthController {
   isElectron: boolean;
   lookbackDays: number;
   payload: DriverHealthScanPayload | null;
+  ignoredRules: IgnoredHealthRule[];
+  hiddenEventCount: number;
+  hiddenFaultCount: number;
   isScanning: boolean;
   scanError: string | null;
   restartingDeviceId: string | null;
@@ -29,6 +57,9 @@ export interface DriverHealthController {
   changeLookbackDays: (days: number) => void;
   restartDevice: (deviceId: string) => Promise<RestartDeviceResult>;
   clearRestartResult: () => void;
+  ignoreHealthRule: (rule: NewIgnoredHealthRule) => void;
+  restoreHealthRule: (ruleId: string) => void;
+  clearIgnoredRules: () => void;
 }
 
 export function useDriverHealth(
@@ -44,6 +75,15 @@ export function useDriverHealth(
   const [scanError, setScanError] = useState<string | null>(null);
   const [restartingDeviceId, setRestartingDeviceId] = useState<string | null>(null);
   const [lastRestartResult, setLastRestartResult] = useState<RestartDeviceResult | null>(null);
+  const [ignoredRules, setIgnoredRules] = useState<IgnoredHealthRule[]>(() => loadIgnoredRules());
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_IGNORED_HEALTH_KEY, JSON.stringify(ignoredRules));
+    } catch {
+      // Ignore storage quota or restricted-mode errors.
+    }
+  }, [ignoredRules]);
 
   const driversRef = useRef(drivers);
   driversRef.current = drivers;
@@ -157,6 +197,21 @@ export function useDriverHealth(
     setLastRestartResult(null);
   }, []);
 
+  const ignoreHealthRule = useCallback((rule: NewIgnoredHealthRule) => {
+    setIgnoredRules((prev) => {
+      if (prev.some((item) => item.id === rule.id)) return prev;
+      return [...prev, { ...rule, ignoredAt: new Date().toISOString() }];
+    });
+  }, []);
+
+  const restoreHealthRule = useCallback((ruleId: string) => {
+    setIgnoredRules((prev) => prev.filter((item) => item.id !== ruleId));
+  }, []);
+
+  const clearIgnoredRules = useCallback(() => {
+    setIgnoredRules([]);
+  }, []);
+
   useEffect(() => {
     if (!autoScan) return;
     void runHealthScan(initialLookbackDays);
@@ -164,15 +219,21 @@ export function useDriverHealth(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoScan]);
 
-  const payload = useMemo(() => {
-    if (!rawPayload) return null;
-    return correlateHealthWithDrivers(rawPayload, drivers);
-  }, [rawPayload, drivers]);
+  const effective = useMemo(() => {
+    if (!rawPayload) {
+      return { payload: null, hiddenEventCount: 0, hiddenFaultCount: 0 };
+    }
+    const correlated = correlateHealthWithDrivers(rawPayload, drivers);
+    return applyIgnoredHealthRules(correlated, ignoredRules);
+  }, [rawPayload, drivers, ignoredRules]);
 
   return {
     isElectron,
     lookbackDays,
-    payload,
+    payload: effective.payload,
+    ignoredRules,
+    hiddenEventCount: effective.hiddenEventCount,
+    hiddenFaultCount: effective.hiddenFaultCount,
     isScanning,
     scanError,
     restartingDeviceId,
@@ -181,5 +242,8 @@ export function useDriverHealth(
     changeLookbackDays,
     restartDevice,
     clearRestartResult,
+    ignoreHealthRule,
+    restoreHealthRule,
+    clearIgnoredRules,
   };
 }

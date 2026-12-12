@@ -1496,20 +1496,61 @@ ipcMain.handle('open-external', async (_event, url) => {
   return false;
 });
 
-ipcMain.handle('open-device-manager', async () => {
-  if (process.platform === 'win32') {
-    spawn('mmc.exe', ['devmgmt.msc'], { detached: true, stdio: 'ignore' }).unref();
-    return true;
+/**
+ * Safely launches a Windows system utility (such as `devmgmt.msc` or
+ * `SystemPropertiesProtection.exe`) via `shell.openPath` (Windows ShellExecuteEx),
+ * falling back to PowerShell `Start-Process` if needed.
+ *
+ * Raw `child_process.spawn('mmc.exe', ...)` fails with `EACCES` (error 740,
+ * elevation required) when Electron is non-elevated and triggers an uncaught
+ * main-process JavaScript error dialog.
+ *
+ * @param {string} targetPath
+ * @returns {Promise<boolean>}
+ */
+async function launchWindowsSystemTool(targetPath) {
+  if (process.platform !== 'win32') return false;
+  try {
+    const openErr = await shell.openPath(targetPath);
+    if (!openErr) return true;
+  } catch {
+    // Fall through to PowerShell Start-Process fallback.
   }
-  return false;
+
+  return new Promise((resolve) => {
+    const safeTarget = targetPath.replace(/'/g, "''");
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Start-Process -FilePath '${safeTarget}'`],
+      { detached: true, stdio: 'ignore', windowsHide: true }
+    );
+    let settled = false;
+    child.on('error', () => {
+      if (!settled) {
+        settled = true;
+        resolve(false);
+      }
+    });
+    child.unref();
+    setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(true);
+      }
+    }, 150);
+  });
+}
+
+ipcMain.handle('open-device-manager', async () => {
+  if (process.platform !== 'win32') return false;
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  return launchWindowsSystemTool(path.join(sysRoot, 'System32', 'devmgmt.msc'));
 });
 
 ipcMain.handle('open-system-protection', async () => {
-  if (process.platform === 'win32') {
-    spawn('SystemPropertiesProtection.exe', [], { detached: true, stdio: 'ignore' }).unref();
-    return true;
-  }
-  return false;
+  if (process.platform !== 'win32') return false;
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  return launchWindowsSystemTool(path.join(sysRoot, 'System32', 'SystemPropertiesProtection.exe'));
 });
 
 ipcMain.handle('run-winget-upgrade', async (_event, command) => {
@@ -1521,11 +1562,15 @@ ipcMain.handle('run-winget-upgrade', async (_event, command) => {
   if (!/^winget\s+(upgrade|install|search)\s+[a-zA-Z0-9._\-\s]+$/.test(trimmed)) {
     return false;
   }
-  spawn('cmd.exe', ['/c', 'start', 'powershell.exe', '-NoExit', '-Command', trimmed], {
+  const child = spawn('cmd.exe', ['/c', 'start', 'powershell.exe', '-NoExit', '-Command', trimmed], {
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
-  }).unref();
+  });
+  child.on('error', () => {
+    // Prevent unhandled ChildProcess error event from crashing the main process.
+  });
+  child.unref();
   return true;
 });
 

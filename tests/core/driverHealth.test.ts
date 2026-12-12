@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DriverItem } from '../../src/types/driver';
 import type { DriverHealthScanPayload } from '../../src/types/health';
 import {
+  applyIgnoredHealthRules,
   buildHealthActionPlan,
   correlateHealthWithDrivers,
   extractBaseHardwareId,
@@ -766,6 +767,81 @@ describe('src/services/driverHealthService.ts cross-linking & preview', () => {
     expect(actions[0].steps.length).toBeGreaterThanOrEqual(2);
     // Single WudfRd 219 load warning is low-impact monitor
     expect(actions[1].priority).toBe('monitor');
+    expect(actions[1].isKnownBenign).toBe(true);
     expect(actions[1].whatItMeans).toContain('harmless');
+  });
+
+  it('recognizes benign Windows drivers (dam & WudfRd), ignores them, and restores score to 100', () => {
+    const benignPayload: DriverHealthScanPayload = {
+      scannedAt: '2026-12-12T12:00:00.000Z',
+      lookbackDays: 30,
+      status: 'ok',
+      warnings: [],
+      summary: {
+        stabilityScore: 92,
+        status: 'degraded',
+        faultingDeviceCount: 0,
+        crashEventCount: 2,
+        tdrResetCount: 0,
+        minidumpCount: 0,
+        scoreDeductions: [{ reason: '2 drivers failed to start', points: 8 }],
+      },
+      faultingDevices: [],
+      crashEvents: [
+        {
+          id: 'scm-7026-dam',
+          timestamp: '2026-12-12T08:00:00.000Z',
+          source: 'service_control_manager',
+          provider: 'Service Control Manager',
+          eventId: 7026,
+          level: 'error',
+          driverHint: 'dam',
+          summary: 'A driver service failed to start.',
+          rawMessage: 'The following boot-start or system-start driver(s) did not load:\n dam',
+        },
+        {
+          id: 'pnp-219-wudfrd',
+          timestamp: '2026-12-12T08:01:00.000Z',
+          source: 'kernel_pnp',
+          provider: 'Microsoft-Windows-Kernel-PnP',
+          eventId: 219,
+          level: 'warning',
+          driverHint: 'WudfRd',
+          summary: 'Windows had trouble starting a driver (WudfRd).',
+          rawMessage: 'The driver \\Driver\\WudfRd failed to load.',
+        },
+      ],
+      minidumps: [],
+    };
+
+    const actions = buildHealthActionPlan(benignPayload, sampleDrivers);
+    expect(actions).toHaveLength(2);
+    expect(actions.every((a) => a.isKnownBenign)).toBe(true);
+    expect(actions.every((a) => a.priority === 'monitor')).toBe(true);
+    expect(actions.some((a) => a.whatItMeans.includes('Desktop Activity Moderator'))).toBe(true);
+
+    const rules = actions.map((a) => ({
+      ...a.ignoreRule!,
+      ignoredAt: '2026-12-12T12:05:00.000Z',
+    }));
+
+    const effective = applyIgnoredHealthRules(benignPayload, rules);
+    expect(effective.hiddenEventCount).toBe(2);
+    expect(effective.payload.crashEvents).toHaveLength(0);
+    expect(effective.payload.summary.stabilityScore).toBe(100);
+    expect(effective.payload.summary.status).toBe('healthy');
+    expect(effective.payload.summary.scoreDeductions).toEqual([]);
+  });
+
+  it('launches Device Manager and System Protection via safe ShellExecute helper instead of raw spawn(mmc.exe)', () => {
+    const mainSrc = fs.readFileSync(
+      path.resolve(__dirname, '..', '..', 'electron', 'main.cjs'),
+      'utf8'
+    );
+    const codeOnly = mainSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    expect(codeOnly).not.toMatch(/spawn\(\s*['"]mmc\.exe['"]/);
+    expect(codeOnly).not.toMatch(/spawn\(\s*['"]SystemPropertiesProtection\.exe['"]/);
+    expect(codeOnly).toContain('launchWindowsSystemTool');
+    expect(codeOnly).toContain('shell.openPath');
   });
 });

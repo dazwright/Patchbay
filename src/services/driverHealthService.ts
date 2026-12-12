@@ -11,12 +11,27 @@ import type {
   DriverCrashEvent,
   DriverCrashSource,
   DriverHealthScanPayload,
+  DriverHealthSummary,
   FaultingDevice,
+  HealthSeverity,
+  MinidumpEntry,
 } from '../types/health';
 
 export const HEALTH_LOOKBACK_OPTIONS = [7, 30, 90] as const;
 
 export type ActionPriority = 'critical' | 'recommended' | 'monitor';
+
+/** Persisted user decision to accept/mute a known benign or unresolvable driver warning. */
+export interface IgnoredHealthRule {
+  /** Deterministic key: `fault:<UPPER_DEVICE_ID>` or `<source>|<culpritKey>`. */
+  id: string;
+  label: string;
+  source: 'faulting_device' | DriverCrashSource;
+  matchKey: string;
+  ignoredAt: string;
+}
+
+export type NewIgnoredHealthRule = Omit<IgnoredHealthRule, 'ignoredAt'>;
 
 /** A grouped, deduplicated set of repeating crash events sharing the same source & culprit. */
 export interface CrashEventGroup {
@@ -31,6 +46,7 @@ export interface CrashEventGroup {
   latestTimestamp: string;
   sampleSummary: string;
   events: DriverCrashEvent[];
+  ignoreRule: NewIgnoredHealthRule;
 }
 
 /** Plain-English prioritized recommendation telling the user what happened and what to do next. */
@@ -43,6 +59,7 @@ export interface HealthActionItem {
   latestTimestamp?: string;
   whatItMeans: string;
   steps: string[];
+  isKnownBenign?: boolean;
   matchedDriverId?: string;
   matchedDriverName?: string;
   hasAvailableUpdate?: boolean;
@@ -51,6 +68,7 @@ export interface HealthActionItem {
   filterQuery?: string;
   showDeviceManager?: boolean;
   showSystemProtection?: boolean;
+  ignoreRule?: NewIgnoredHealthRule;
 }
 
 const RE_PCI_BASE = /^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/i;
@@ -366,6 +384,179 @@ function getEventCulpritKey(ev: DriverCrashEvent): { key: string; label: string;
   };
 }
 
+export function getEventGroupKey(ev: DriverCrashEvent): string {
+  const culprit = getEventCulpritKey(ev);
+  return `${ev.source}|${culprit.key}`;
+}
+
+export function createFaultIgnoreRule(device: FaultingDevice): NewIgnoredHealthRule {
+  const matchKey = device.deviceId.toUpperCase().trim();
+  return {
+    id: `fault:${matchKey}`,
+    label: `${device.name} (Code ${device.errorCode})`,
+    source: 'faulting_device',
+    matchKey,
+  };
+}
+
+/**
+ * Recomputes the deterministic 0–100 stability summary after applying user-ignored
+ * health rules, mirroring `computeStabilitySummary` in `electron/driverHealth.cjs`.
+ */
+export function recomputeHealthSummary(
+  faultingDevices: FaultingDevice[],
+  crashEvents: DriverCrashEvent[],
+  minidumps: MinidumpEntry[]
+): DriverHealthSummary {
+  const deductions: Array<{ reason: string; points: number }> = [];
+
+  const criticalFaults = faultingDevices.filter((d) => d.severity === 'critical').length;
+  const degradedFaults = faultingDevices.filter((d) => d.severity === 'degraded').length;
+  const bugcheckEvents = crashEvents.filter((e) => e.source === 'bugcheck').length;
+  const kernelPowerEvents = crashEvents.filter((e) => e.source === 'kernel_power').length;
+  const tdrResets = crashEvents.filter((e) => e.source === 'display_tdr').length;
+  const umdfCrashes = crashEvents.filter((e) => e.source === 'umdf_crash').length;
+  const wheaCritical = crashEvents.filter(
+    (e) => e.source === 'whea' && e.level === 'critical'
+  ).length;
+  const wheaCorrected = crashEvents.filter(
+    (e) => e.source === 'whea' && e.level !== 'critical'
+  ).length;
+  const driverLoadFailures = crashEvents.filter(
+    (e) =>
+      e.source === 'kernel_pnp' ||
+      e.source === 'service_control_manager' ||
+      e.source === 'reliability'
+  ).length;
+
+  if (criticalFaults > 0) {
+    deductions.push({
+      reason: `${criticalFaults} device${criticalFaults === 1 ? '' : 's'} with a serious error`,
+      points: Math.min(45, criticalFaults * 15),
+    });
+  }
+  if (degradedFaults > 0) {
+    deductions.push({
+      reason: `${degradedFaults} device${degradedFaults === 1 ? '' : 's'} needing attention`,
+      points: Math.min(15, degradedFaults * 5),
+    });
+  }
+  const bsodIncidents = Math.max(bugcheckEvents, minidumps.length);
+  if (bsodIncidents > 0) {
+    deductions.push({
+      reason: `${bsodIncidents} Blue Screen crash${bsodIncidents === 1 ? '' : 'es'}`,
+      points: Math.min(45, bsodIncidents * 15),
+    });
+  }
+  if (wheaCritical > 0) {
+    deductions.push({
+      reason: `${wheaCritical} serious hardware error${wheaCritical === 1 ? '' : 's'}`,
+      points: Math.min(36, wheaCritical * 12),
+    });
+  }
+  if (kernelPowerEvents > 0) {
+    deductions.push({
+      reason: `${kernelPowerEvents} unexpected shutdown or restart${
+        kernelPowerEvents === 1 ? '' : 's'
+      }`,
+      points: Math.min(24, kernelPowerEvents * 8),
+    });
+  }
+  if (tdrResets > 0) {
+    deductions.push({
+      reason: `${tdrResets} graphics freeze${tdrResets === 1 ? '' : 's'} and recovery`,
+      points: Math.min(24, tdrResets * 6),
+    });
+  }
+  if (umdfCrashes > 0) {
+    deductions.push({
+      reason: `${umdfCrashes} device driver crash${umdfCrashes === 1 ? '' : 'es'}`,
+      points: Math.min(18, umdfCrashes * 6),
+    });
+  }
+  if (driverLoadFailures > 0) {
+    deductions.push({
+      reason: `${driverLoadFailures} driver${driverLoadFailures === 1 ? '' : 's'} failed to start`,
+      points: Math.min(16, driverLoadFailures * 4),
+    });
+  }
+  if (wheaCorrected > 0) {
+    deductions.push({
+      reason: `${wheaCorrected} minor hardware warning${wheaCorrected === 1 ? '' : 's'}`,
+      points: Math.min(12, wheaCorrected * 3),
+    });
+  }
+
+  const totalDeduction = deductions.reduce((acc, item) => acc + item.points, 0);
+  const stabilityScore = Math.max(0, Math.min(100, 100 - totalDeduction));
+
+  let status: HealthSeverity = 'healthy';
+  if (stabilityScore < 60 || criticalFaults > 0 || wheaCritical > 0) {
+    status = 'critical';
+  } else if (
+    stabilityScore < 90 ||
+    faultingDevices.length > 0 ||
+    crashEvents.length > 0 ||
+    minidumps.length > 0
+  ) {
+    status = 'degraded';
+  }
+
+  return {
+    stabilityScore,
+    status,
+    faultingDeviceCount: faultingDevices.length,
+    crashEventCount: crashEvents.length,
+    tdrResetCount: tdrResets,
+    minidumpCount: minidumps.length,
+    scoreDeductions: deductions,
+  };
+}
+
+/**
+ * Filters out any faulting devices or crash events that the user has explicitly
+ * accepted/ignored, and recalculates the host stability score accordingly.
+ */
+export function applyIgnoredHealthRules(
+  payload: DriverHealthScanPayload,
+  ignoredRules: IgnoredHealthRule[]
+): {
+  payload: DriverHealthScanPayload;
+  hiddenEventCount: number;
+  hiddenFaultCount: number;
+} {
+  if (!ignoredRules || ignoredRules.length === 0) {
+    return { payload, hiddenEventCount: 0, hiddenFaultCount: 0 };
+  }
+
+  const ignoredIds = new Set(ignoredRules.map((r) => r.id));
+
+  const visibleFaults = payload.faultingDevices.filter(
+    (dev) => !ignoredIds.has(`fault:${dev.deviceId.toUpperCase().trim()}`)
+  );
+  const visibleEvents = payload.crashEvents.filter(
+    (ev) => !ignoredIds.has(getEventGroupKey(ev))
+  );
+
+  const hiddenFaultCount = payload.faultingDevices.length - visibleFaults.length;
+  const hiddenEventCount = payload.crashEvents.length - visibleEvents.length;
+
+  if (hiddenFaultCount === 0 && hiddenEventCount === 0) {
+    return { payload, hiddenEventCount: 0, hiddenFaultCount: 0 };
+  }
+
+  return {
+    payload: {
+      ...payload,
+      faultingDevices: visibleFaults,
+      crashEvents: visibleEvents,
+      summary: recomputeHealthSummary(visibleFaults, visibleEvents, payload.minidumps),
+    },
+    hiddenEventCount,
+    hiddenFaultCount,
+  };
+}
+
 /**
  * Collapses repeating Windows Event Log entries sharing the same crash category
  * and culprit driver/device so operators see e.g. 3 distinct causes instead of
@@ -392,6 +583,12 @@ export function groupCrashEvents(events: DriverCrashEvent[]): CrashEventGroup[] 
         latestTimestamp: ev.timestamp,
         sampleSummary: ev.summary,
         events: [ev],
+        ignoreRule: {
+          id: groupKey,
+          label: culprit.label,
+          source: ev.source,
+          matchKey: culprit.key,
+        },
       });
     } else {
       existing.count += 1;
@@ -486,6 +683,7 @@ export function buildHealthActionPlan(
       hasAvailableUpdate: hasUpdate,
       faultingDeviceId: dev.deviceId,
       showDeviceManager: true,
+      ignoreRule: createFaultIgnoreRule(dev),
     });
   }
 
@@ -524,6 +722,7 @@ export function buildHealthActionPlan(
         filterSource: 'bugcheck',
         filterQuery,
         showSystemProtection: true,
+        ignoreRule: grp.ignoreRule,
       });
     } else if (grp.source === 'display_tdr') {
       actions.push({
@@ -548,6 +747,7 @@ export function buildHealthActionPlan(
         hasAvailableUpdate: hasUpdate,
         filterSource: 'display_tdr',
         filterQuery,
+        ignoreRule: grp.ignoreRule,
       });
     } else if (grp.source === 'umdf_crash') {
       actions.push({
@@ -571,6 +771,7 @@ export function buildHealthActionPlan(
         filterSource: 'umdf_crash',
         filterQuery,
         showDeviceManager: true,
+        ignoreRule: grp.ignoreRule,
       });
     } else if (grp.source === 'kernel_power') {
       actions.push({
@@ -589,6 +790,7 @@ export function buildHealthActionPlan(
         filterSource: 'kernel_power',
         filterQuery: '',
         showSystemProtection: true,
+        ignoreRule: grp.ignoreRule,
       });
     } else if (grp.source === 'whea') {
       const isFatal = grp.level === 'critical';
@@ -618,58 +820,79 @@ export function buildHealthActionPlan(
         hasAvailableUpdate: hasUpdate,
         filterSource: 'whea',
         filterQuery,
+        ignoreRule: grp.ignoreRule,
       });
     } else if (grp.source === 'kernel_pnp') {
       const hasStartFailure = grp.events.some((e) => e.eventId === 411);
-      const isWudfRd = /^wudfrd$/i.test(grp.driverHint || '');
+      const isWudfRd = /^wudfrd(\.sys)?$/i.test(grp.driverHint || '');
       actions.push({
         id: `grp:${grp.key}`,
-        priority: hasStartFailure || grp.count >= 5 ? 'recommended' : 'monitor',
+        priority: isWudfRd && !hasStartFailure ? 'monitor' : hasStartFailure || grp.count >= 5 ? 'recommended' : 'monitor',
         category: 'kernel_pnp',
-        title: `Driver had trouble starting: ${driverLabel} (${formatTimes(grp.count)})`,
+        isKnownBenign: isWudfRd && !hasStartFailure,
+        title: isWudfRd && !hasStartFailure
+          ? `Built-in Windows driver WudfRd startup warning (${formatTimes(grp.count)})`
+          : `Driver had trouble starting: ${driverLabel} (${formatTimes(grp.count)})`,
         occurrences: grp.count,
         latestTimestamp: grp.latestTimestamp,
         whatItMeans: isWudfRd
-          ? 'Windows logged a delayed peripheral driver load during startup (WudfRd). If your USB, audio, and Bluetooth devices are working normally, this is usually harmless.'
+          ? 'WudfRd is Windows’ built-in User-Mode Driver Reflector. It commonly logs a harmless timing warning during boot before finishing initialization—there is no separate update for it, and if your devices work normally you can safely accept and ignore it.'
           : 'Windows had trouble initializing this device driver when starting up or connecting the hardware.',
-        steps: [
-          hasUpdate && linked
-            ? `Install the pending update for ${linked.name} in the Drivers tab.`
-            : linked
-            ? `Open ${linked.name} in the Drivers tab to check its status or reinstall the driver.`
-            : 'Check the Hardware Errors tab—if nothing shows an active error and your devices work normally, you can monitor this without urgent action.',
-          'If a specific USB, dock, or sensor device is misbehaving, update its driver or open Device Manager.',
-        ],
+        steps: isWudfRd
+          ? [
+              'Check Hardware Errors—if it shows 0 active errors and your USB/Bluetooth/sensor devices work normally, no repair is needed.',
+              'Click Ignore & Accept below to mute WudfRd and remove it from your Health Score (you can restore it anytime).',
+            ]
+          : [
+              hasUpdate && linked
+                ? `Install the pending update for ${linked.name} in the Drivers tab.`
+                : linked
+                ? `Open ${linked.name} in the Drivers tab to check its status or reinstall the driver.`
+                : 'Check the Hardware Errors tab—if nothing shows an active error and your devices work normally, you can click Ignore & Accept.',
+              'If a specific USB, dock, or sensor device is misbehaving, update its driver or open Device Manager.',
+            ],
         matchedDriverId: linked?.id ?? grp.matchedDriverId,
         matchedDriverName: linked?.name,
         hasAvailableUpdate: hasUpdate,
         filterSource: 'kernel_pnp',
         filterQuery,
         showDeviceManager: true,
+        ignoreRule: grp.ignoreRule,
       });
     } else if (grp.source === 'service_control_manager') {
+      const isDamDriver = /^dam(\.sys)?$/i.test(grp.driverHint || '');
       const hasBootFail = grp.events.some((e) => e.eventId === 7026);
       actions.push({
         id: `grp:${grp.key}`,
-        priority: hasBootFail || grp.count >= 3 ? 'recommended' : 'monitor',
+        priority: isDamDriver ? 'monitor' : hasBootFail || grp.count >= 3 ? 'recommended' : 'monitor',
         category: 'service_control_manager',
-        title: `Driver service failed to start: ${driverLabel} (${formatTimes(grp.count)})`,
+        isKnownBenign: isDamDriver,
+        title: isDamDriver
+          ? `Built-in Windows driver "dam" skipped at boot (${formatTimes(grp.count)})`
+          : `Driver service failed to start: ${driverLabel} (${formatTimes(grp.count)})`,
         occurrences: grp.count,
         latestTimestamp: grp.latestTimestamp,
-        whatItMeans:
-          'A background driver service failed to start with Windows—often from a broken driver install or leftover software from hardware you no longer use.',
-        steps: [
-          linked
-            ? `Open ${linked.name} in the Drivers tab to update or reinstall its driver.`
-            : 'If you recognize this driver and still use the hardware, reinstall its driver from the Drivers tab or manufacturer.',
-          'If it belongs to old hardware or software you already uninstalled, you can safely ignore it or remove the leftover app.',
-        ],
+        whatItMeans: isDamDriver
+          ? 'Desktop Activity Moderator (dam) is a built-in Windows driver only used on laptops with Modern Standby. Desktop PCs intentionally skip loading it on every boot—this is normal Windows behavior and completely harmless.'
+          : 'A background driver service failed to start with Windows—often from a broken driver install or leftover software from hardware you no longer use.',
+        steps: isDamDriver
+          ? [
+              'No fix is needed—Windows skips "dam" by design on standard desktop motherboards.',
+              'Click Ignore & Accept below to mute this warning and restore your Health Score.',
+            ]
+          : [
+              linked
+                ? `Open ${linked.name} in the Drivers tab to update or reinstall its driver.`
+                : 'If you recognize this driver and still use the hardware, reinstall its driver from the Drivers tab or manufacturer.',
+              'If it belongs to old hardware or software you already uninstalled, click Ignore & Accept below.',
+            ],
         matchedDriverId: linked?.id ?? grp.matchedDriverId,
         matchedDriverName: linked?.name,
         hasAvailableUpdate: hasUpdate,
         filterSource: 'service_control_manager',
         filterQuery,
-        showDeviceManager: true,
+        showDeviceManager: !isDamDriver,
+        ignoreRule: grp.ignoreRule,
       });
     } else {
       actions.push({
@@ -682,13 +905,14 @@ export function buildHealthActionPlan(
         whatItMeans: 'Windows recorded a driver stability warning in its reliability log.',
         steps: [
           'Check the Drivers tab for any pending updates.',
-          'Click View Events below to review the full Windows message.',
+          'Click See Events below to review the full Windows message, or Ignore & Accept if benign.',
         ],
         matchedDriverId: linked?.id ?? grp.matchedDriverId,
         matchedDriverName: linked?.name,
         hasAvailableUpdate: hasUpdate,
         filterSource: 'reliability',
         filterQuery,
+        ignoreRule: grp.ignoreRule,
       });
     }
   }

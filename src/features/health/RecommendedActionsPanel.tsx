@@ -3,22 +3,32 @@
  *
  * Synthesizes active hardware errors, repeating Windows Event Log crash culprits,
  * and Blue Screen minidumps into prioritized cards with clear explanations,
- * step-by-step guidance, and one-click actions.
+ * step-by-step guidance, one-click actions, and reversible Ignore & Accept rules
+ * for benign Windows drivers (such as `dam` and `WudfRd`).
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Eye,
+  EyeOff,
   ListChecks,
+  RotateCcw,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
   Wrench,
 } from 'lucide-react';
-import type { ActionPriority, HealthActionItem } from '../../services/driverHealthService';
+import type {
+  ActionPriority,
+  HealthActionItem,
+  IgnoredHealthRule,
+  NewIgnoredHealthRule,
+} from '../../services/driverHealthService';
 import type { DriverCrashSource } from '../../types/health';
 
 interface RecommendedActionsPanelProps {
@@ -27,10 +37,16 @@ interface RecommendedActionsPanelProps {
   lookbackDays: number;
   isElectron: boolean;
   restartingDeviceId: string | null;
+  ignoredRules: IgnoredHealthRule[];
+  hiddenEventCount: number;
+  hiddenFaultCount: number;
   onJumpToDriver: (driverId: string) => void;
   onJumpToUpdates: () => void;
   onRestartDevice: (deviceId: string) => void;
   onInspectEvents: (source: DriverCrashSource, query: string) => void;
+  onIgnoreRule: (rule: NewIgnoredHealthRule) => void;
+  onRestoreRule: (ruleId: string) => void;
+  onClearIgnoredRules: () => void;
   onOpenDeviceManager: () => void;
   onOpenSystemProtection: () => void;
 }
@@ -76,29 +92,102 @@ export const RecommendedActionsPanel: React.FC<RecommendedActionsPanelProps> = (
   lookbackDays,
   isElectron,
   restartingDeviceId,
+  ignoredRules,
+  hiddenEventCount,
+  hiddenFaultCount,
   onJumpToDriver,
   onJumpToUpdates,
   onRestartDevice,
   onInspectEvents,
+  onIgnoreRule,
+  onRestoreRule,
+  onClearIgnoredRules,
   onOpenDeviceManager,
   onOpenSystemProtection,
 }) => {
+  const [showIgnoredDrawer, setShowIgnoredDrawer] = useState(false);
+
+  const totalHidden = hiddenEventCount + hiddenFaultCount;
+
+  const ignoredTray =
+    ignoredRules.length > 0 ? (
+      <div className="rounded-lg border border-sky-500/20 bg-[#070D14]/80 overflow-hidden">
+        <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setShowIgnoredDrawer((prev) => !prev)}
+            aria-expanded={showIgnoredDrawer}
+            className="inline-flex items-center gap-2 text-slate-300 hover:text-white cursor-pointer"
+          >
+            {showIgnoredDrawer ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[#38BDF8]" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            )}
+            <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+            <span>
+              <strong className="text-slate-100">{ignoredRules.length}</strong> accepted{' '}
+              {ignoredRules.length === 1 ? 'driver' : 'drivers'} ignored
+              {totalHidden > 0
+                ? ` (${totalHidden} ${totalHidden === 1 ? 'entry' : 'entries'} excluded from score)`
+                : ''}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClearIgnoredRules}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#38BDF8] hover:underline cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Restore All</span>
+          </button>
+        </div>
+
+        {showIgnoredDrawer && (
+          <div className="px-3.5 pb-3 pt-2 border-t border-sky-500/15 space-y-1.5">
+            {ignoredRules.map((rule) => (
+              <div
+                key={rule.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-sky-500/15 bg-[#0A131F] px-3 py-1.5 text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-mono text-sky-300 truncate">{rule.label}</span>
+                  <span className="text-[11px] text-slate-500">
+                    accepted {formatShortDate(rule.ignoredAt)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onRestoreRule(rule.id)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-500/25 hover:border-[#38BDF8] text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Restore</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    ) : null;
+
   if (actions.length === 0) {
     return (
-      <section
-        aria-label="What to do next"
-        className="rounded-lg border border-[#34D399]/30 bg-[#0A131F]/95 px-5 py-4 flex items-center gap-3.5"
-      >
-        <CheckCircle2 className="w-5 h-5 text-[#34D399] shrink-0" />
-        <div className="space-y-0.5">
-          <h2 className="text-sm font-semibold text-[#34D399]">
-            No Action Needed — Your PC Looks Stable
-          </h2>
-          <p className="text-xs text-slate-300">
-            No broken hardware, recurring driver crashes, or Blue Screen reports were found in the
-            last {lookbackDays} days.
-          </p>
+      <section aria-label="What to do next" className="space-y-3">
+        <div className="rounded-lg border border-[#34D399]/30 bg-[#0A131F]/95 px-5 py-4 flex items-center gap-3.5">
+          <CheckCircle2 className="w-5 h-5 text-[#34D399] shrink-0" />
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-semibold text-[#34D399]">
+              No Action Needed — Your PC Looks Stable
+            </h2>
+            <p className="text-xs text-slate-300">
+              No active hardware errors, unaccepted driver crashes, or Blue Screen reports were
+              found in the last {lookbackDays} days.
+            </p>
+          </div>
         </div>
+        {ignoredTray}
       </section>
     );
   }
@@ -154,7 +243,7 @@ export const RecommendedActionsPanel: React.FC<RecommendedActionsPanelProps> = (
                       ) : (
                         <Eye className="w-3 h-3" />
                       )}
-                      {meta.label}
+                      {item.isKnownBenign ? 'Known Benign Windows Driver' : meta.label}
                     </span>
                     <h3 className="text-sm font-semibold text-white">{item.title}</h3>
                   </div>
@@ -182,6 +271,17 @@ export const RecommendedActionsPanel: React.FC<RecommendedActionsPanelProps> = (
 
               {/* Direct Action Buttons */}
               <div className="flex flex-wrap items-center gap-2 pt-1">
+                {item.isKnownBenign && item.ignoreRule && (
+                  <button
+                    type="button"
+                    onClick={() => onIgnoreRule(item.ignoreRule!)}
+                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded border border-[#34D399]/50 bg-[#34D399]/15 hover:bg-[#34D399]/25 text-[#34D399] text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>Ignore &amp; Accept</span>
+                  </button>
+                )}
+
                 {item.matchedDriverId ? (
                   <button
                     type="button"
@@ -199,7 +299,7 @@ export const RecommendedActionsPanel: React.FC<RecommendedActionsPanelProps> = (
                     </span>
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </button>
-                ) : (
+                ) : !item.isKnownBenign ? (
                   <button
                     type="button"
                     onClick={onJumpToUpdates}
@@ -208,7 +308,7 @@ export const RecommendedActionsPanel: React.FC<RecommendedActionsPanelProps> = (
                     <span>Check Driver Updates</span>
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </button>
-                )}
+                ) : null}
 
                 {item.faultingDeviceId && (
                   <button
@@ -231,6 +331,18 @@ export const RecommendedActionsPanel: React.FC<RecommendedActionsPanelProps> = (
                     <span>
                       See {item.occurrences} {item.occurrences === 1 ? 'Event' : 'Events'}
                     </span>
+                  </button>
+                )}
+
+                {!item.isKnownBenign && item.ignoreRule && (
+                  <button
+                    type="button"
+                    onClick={() => onIgnoreRule(item.ignoreRule!)}
+                    title="Accept this issue and exclude it from your health score"
+                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded border border-sky-500/20 bg-[#070D14] hover:border-slate-400 text-slate-400 hover:text-slate-100 text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>Ignore &amp; Accept</span>
                   </button>
                 )}
 
@@ -260,6 +372,8 @@ export const RecommendedActionsPanel: React.FC<RecommendedActionsPanelProps> = (
           );
         })}
       </div>
+
+      {ignoredTray}
     </section>
   );
 };

@@ -54,6 +54,9 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
     isElectron,
     lookbackDays,
     payload,
+    ignoredRules,
+    hiddenEventCount,
+    hiddenFaultCount,
     isScanning,
     scanError,
     restartingDeviceId,
@@ -62,6 +65,9 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
     changeLookbackDays,
     restartDevice,
     clearRestartResult,
+    ignoreHealthRule,
+    restoreHealthRule,
+    clearIgnoredRules,
   } = controller;
 
   const [activeTab, setActiveTab] = useState<HealthSubTab>('faults');
@@ -288,10 +294,16 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
             lookbackDays={lookbackDays}
             isElectron={isElectron}
             restartingDeviceId={restartingDeviceId}
+            ignoredRules={ignoredRules}
+            hiddenEventCount={hiddenEventCount}
+            hiddenFaultCount={hiddenFaultCount}
             onJumpToDriver={onJumpToDriver}
             onJumpToUpdates={onJumpToUpdates}
             onRestartDevice={(deviceId) => void restartDevice(deviceId)}
             onInspectEvents={handleInspectEvents}
+            onIgnoreRule={ignoreHealthRule}
+            onRestoreRule={restoreHealthRule}
+            onClearIgnoredRules={clearIgnoredRules}
             onOpenDeviceManager={handleOpenDeviceManager}
             onOpenSystemProtection={handleOpenSystemProtection}
           />
@@ -397,6 +409,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
                 lookbackDays={lookbackDays}
                 externalFilter={externalCrashFilter}
                 onJumpToDriver={onJumpToDriver}
+                onIgnoreRule={ignoreHealthRule}
               />
             )}
 

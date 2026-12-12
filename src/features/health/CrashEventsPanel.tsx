@@ -9,12 +9,16 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  EyeOff,
   Layers,
   List,
   Search,
 } from 'lucide-react';
 import type { DriverCrashEvent, DriverCrashSource } from '../../types/health';
-import { groupCrashEvents } from '../../services/driverHealthService';
+import {
+  groupCrashEvents,
+  type NewIgnoredHealthRule,
+} from '../../services/driverHealthService';
 
 export interface ExternalCrashFilter {
   source: 'all' | DriverCrashSource;
@@ -27,6 +31,7 @@ interface CrashEventsPanelProps {
   lookbackDays: number;
   externalFilter?: ExternalCrashFilter | null;
   onJumpToDriver: (driverId: string) => void;
+  onIgnoreRule?: (rule: NewIgnoredHealthRule) => void;
 }
 
 const SOURCE_LABELS: Record<DriverCrashSource, string> = {
@@ -65,6 +70,7 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
   lookbackDays,
   externalFilter,
   onJumpToDriver,
+  onIgnoreRule,
 }) => {
   const [selectedSource, setSelectedSource] = useState<'all' | DriverCrashSource>('all');
   const [query, setQuery] = useState('');
@@ -259,6 +265,17 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                       >
                         <span>View Driver</span>
                         <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    )}
+                    {onIgnoreRule && (
+                      <button
+                        type="button"
+                        onClick={() => onIgnoreRule(grp.ignoreRule)}
+                        title="Ignore and accept this driver warning"
+                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-sky-500/20 bg-[#070D14] hover:border-slate-400 text-slate-400 hover:text-slate-100 text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        <EyeOff className="w-3 h-3" />
+                        <span>Ignore</span>
                       </button>
                     )}
                     <span className="font-mono text-[11px] text-slate-400 tabular-nums">

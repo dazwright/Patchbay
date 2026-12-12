@@ -144,6 +144,7 @@ function Harness({
 
 describe('DriverHealthView (Section 02 UI)', () => {
   beforeEach(() => {
+    localStorage.clear();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
@@ -310,5 +311,62 @@ describe('DriverHealthView (Section 02 UI)', () => {
       'aria-pressed',
       'true'
     );
+  });
+
+  it('lets the user Ignore & Accept benign drivers (dam / WudfRd) and Restore them anytime', async () => {
+    const benignPayload: DriverHealthScanPayload = {
+      scannedAt: '2026-12-12T12:00:00.000Z',
+      lookbackDays: 30,
+      status: 'ok',
+      warnings: [],
+      summary: {
+        stabilityScore: 96,
+        status: 'degraded',
+        faultingDeviceCount: 0,
+        crashEventCount: 1,
+        tdrResetCount: 0,
+        minidumpCount: 0,
+        scoreDeductions: [{ reason: '1 driver failed to start', points: 4 }],
+      },
+      faultingDevices: [],
+      crashEvents: [
+        {
+          id: 'scm-7026-dam',
+          timestamp: '2026-12-12T08:00:00.000Z',
+          source: 'service_control_manager',
+          provider: 'Service Control Manager',
+          eventId: 7026,
+          level: 'error',
+          driverHint: 'dam',
+          summary: 'A driver service failed to start.',
+          rawMessage: 'The following boot-start or system-start driver(s) did not load:\n dam',
+        },
+      ],
+      minidumps: [],
+    };
+
+    window.electronAPI = createMockElectronApi({
+      scanDriverHealth: vi.fn().mockResolvedValue(benignPayload),
+    });
+    render(<Harness />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Known Benign Windows Driver/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText('96')).toBeInTheDocument();
+
+    // Ignore & Accept removes dam from active actions and restores score to 100
+    fireEvent.click(screen.getByRole('button', { name: /Ignore & Accept/i }));
+    await waitFor(() => {
+      expect(screen.getByText('100')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/No Action Needed — Your PC Looks Stable/i)).toBeInTheDocument();
+    expect(screen.getByText(/accepted driver ignored/i)).toBeInTheDocument();
+
+    // Restore All brings dam back cleanly
+    fireEvent.click(screen.getByRole('button', { name: /Restore All/i }));
+    await waitFor(() => {
+      expect(screen.getByText('96')).toBeInTheDocument();
+    });
   });
 });
