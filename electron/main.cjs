@@ -29,6 +29,7 @@ const { pipeline } = require('stream/promises');
 const { execFile, spawn } = require('child_process');
 const sdio = require('./sdio.cjs');
 const driverHealth = require('./driverHealth.cjs');
+const diskCleaner = require('./diskCleaner.cjs');
 const {
   BROWSER_UA,
   resilientFetch,
@@ -1550,28 +1551,27 @@ ipcMain.handle('restart-pnp-device', async (_event, deviceId) => {
 });
 
 // ---------------------------------------------------------------------------
-// IPC Handlers: Section 3 (Disk Usage & Safe Cleaner) Stubs
-// Implemented in Phase 2 (`electron/diskCleaner.cjs`).
+// IPC Handlers: Section 3 (Disk Usage & Safe Cleaner)
 // ---------------------------------------------------------------------------
 
-ipcMain.handle('scan-disk-usage', async () => ({
-  scannedAt: new Date().toISOString(),
-  status: 'not_implemented',
-  volumes: [],
-  categories: [],
-  totalReclaimableBytes: 0,
-  warnings: ["Disk Cleanup isn't available in this version yet."],
-}));
+ipcMain.handle('scan-disk-usage', async () => {
+  const sdioStatus = sdio.getSdioStatus(app);
+  return diskCleaner.scanDiskUsage({
+    sdioDriversDir: sdioStatus?.driversDir || null,
+  });
+});
 
-ipcMain.handle('analyze-folder-usage', async () => null);
+ipcMain.handle('analyze-folder-usage', async (_event, rootPath, opts = {}) => {
+  return diskCleaner.analyzeFolderUsage(rootPath, {
+    maxDepth: opts?.maxDepth,
+  });
+});
 
-ipcMain.handle('run-disk-cleanup', async (_event, request = {}) => ({
-  success: false,
-  dryRun: Boolean(request?.dryRun),
-  totalBytesFreed: 0,
-  totalItemsRemoved: 0,
-  totalSkippedLocked: 0,
-  outcomes: [],
-  logs: ["Disk Cleanup isn't available in this version yet."],
-  error: 'NOT_IMPLEMENTED',
-}));
+ipcMain.handle('run-disk-cleanup', async (_event, request = {}) => {
+  const sdioStatus = sdio.getSdioStatus(app);
+  return diskCleaner.runDiskCleanup(request, {
+    sdioDriversDir: sdioStatus?.driversDir || null,
+    runElevatedScript: runElevatedPowerShellScript,
+    onProgress: (ev) => emitRendererEvent('disk-progress', ev),
+  });
+});
