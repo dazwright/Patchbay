@@ -7,9 +7,6 @@ on:
       - main
     tags:
       - 'v*'
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
@@ -66,27 +63,47 @@ jobs:
       - name: Build Vite frontend & Windows .exe (NSIS + Portable)
         run: npm run dist:win
 
-      - name: Upload Staging Windows .exe Artifacts
-        if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
-        with:
-          name: PatchBay-Staging-Windows-Installer
-          path: |
-            release/*.exe
-            release/*.blockmap
-          if-no-files-found: error
+      - name: Update staging-latest tag (develop)
+        if: github.ref == 'refs/heads/develop'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f staging-latest
+          git push -f origin staging-latest
 
-      - name: Upload Production Windows .exe Artifacts
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
+      - name: Publish Staging Pre-Release (develop)
+        if: github.ref == 'refs/heads/develop'
+        uses: softprops/action-gh-release@v2
         with:
-          name: PatchBay-Production-Windows-Installer
-          path: |
+          tag_name: staging-latest
+          name: "PatchBay Staging (develop)"
+          body: "Automated Staging build from commit `${{ github.sha }}`. Test this installer before promoting `develop` → `main`."
+          prerelease: true
+          make_latest: 'false'
+          files: |
             release/*.exe
-            release/*.blockmap
-          if-no-files-found: error
 
-      - name: Create GitHub Release (on version tag v*)
+      - name: Update production-latest tag (main)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f production-latest
+          git push -f origin production-latest
+
+      - name: Publish Production Release (main)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: production-latest
+          name: "PatchBay Production (latest)"
+          body: "Automated Production build from `main` commit `${{ github.sha }}`."
+          prerelease: false
+          make_latest: 'true'
+          files: |
+            release/*.exe
+
+      - name: Create Versioned GitHub Release (on tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:

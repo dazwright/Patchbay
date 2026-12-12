@@ -20,7 +20,7 @@ Keep **Core Code**, **Design**, and **Testing** changes decoupled unless the use
 ## 2. Git Branching & Promotion Discipline (Staging -> Production)
 
 - **`main` is Production**: Never commit or push experimental work directly to `main`. Only promote tested changes from `develop` via Pull Request after all CI checks pass.
-- **`develop` is Staging**: Merge completed track branches here first. Pushing to `develop` runs the full CI gate and builds a downloadable **Staging Windows `.exe`** artifact (`PatchBay-Staging-Windows-Installer`) for real-machine testing before promoting to `main`.
+- **`develop` is Staging**: Merge completed track branches here first. Pushing to `develop` runs the full CI gate and publishes a downloadable **Staging Windows `.exe`** under GitHub Releases (`staging-latest` Pre-release) for real-machine testing before promoting to `main`.
 - **Track branches** (branch off `develop`):
   - `core/<topic>`
   - `design/<topic>`
