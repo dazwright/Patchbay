@@ -114,7 +114,7 @@ function createWindow() {
     height: 840,
     minWidth: 960,
     minHeight: 680,
-    title: 'PatchBay — Hardware Topology & Driver Diagnostic',
+    title: 'PatchBay — PC Driver Updater & Health Check',
     backgroundColor: '#070D14',
     icon: path.join(__dirname, 'assets', 'icon.ico'),
     autoHideMenuBar: true,
@@ -139,7 +139,7 @@ function createWindow() {
     const safeDesc = String(errorDescription || 'Unknown GUI load error').replace(/[<>&]/g, '');
     const safeUrl = String(validatedURL || '').replace(/[<>&]/g, '');
     const html = `<!doctype html><html><body style="margin:0;padding:32px;background:#070D14;color:#e2e8f0;font-family:monospace">
-      <h2 style="color:#f87171;margin:0 0 12px">PatchBay GUI Failed to Load (${errorCode})</h2>
+      <h2 style="color:#f87171;margin:0 0 12px">PatchBay couldn&apos;t load properly (${errorCode})</h2>
       <p style="margin:0 0 8px">${safeDesc}</p>
       <p style="margin:0;color:#94a3b8;font-size:12px">Target: ${safeUrl}</p>
     </body></html>`;
@@ -413,7 +413,7 @@ async function resolveCatalogCabUrls(updateId) {
 
 ipcMain.handle('scan-pc-drivers', async () => {
   if (process.platform !== 'win32') {
-    throw new Error('Native WMI driver scanning is only supported on Windows.');
+    throw new Error('Scanning your PC drivers is only supported on Windows.');
   }
 
   // Single PowerShell invocation gathers hardware inventory, signed drivers, and WUA queue.
@@ -511,7 +511,7 @@ ipcMain.handle('scan-pc-drivers', async () => {
           const clean = (stdout || '').trim().replace(/^\uFEFF/, '');
           resolve(JSON.parse(clean));
         } catch {
-          reject(new Error('Failed to parse Windows WMI/WUA driver inventory output.'));
+          reject(new Error("Couldn't read the driver scan results from Windows."));
         }
       }
     );
@@ -571,7 +571,7 @@ ipcMain.handle('setup-sdio', async (_event, opts) => {
       success: false,
       status: sdio.getSdioStatus(app),
       logs: Array.isArray(err?.sdioLogs) ? err.sdioLogs : [],
-      error: err instanceof Error ? err.message : 'SDIO setup failed.',
+      error: err instanceof Error ? err.message : "Couldn't set up the Extra Driver Library.",
     };
   }
 });
@@ -584,7 +584,7 @@ ipcMain.handle('sync-sdio-indexes', async () => {
       success: false,
       status: sdio.getSdioStatus(app),
       logs: [],
-      error: err instanceof Error ? err.message : 'SDIO index sync failed.',
+      error: err instanceof Error ? err.message : "Couldn't refresh the Extra Driver Library.",
     };
   }
 });
@@ -599,7 +599,7 @@ ipcMain.handle('auto-check-sdio', async () => {
       updatedIndexFiles: [],
       status: sdio.getSdioStatus(app),
       logs: [],
-      error: err instanceof Error ? err.message : 'Automatic SDIO pack check failed.',
+      error: err instanceof Error ? err.message : "Couldn't check for Extra Driver Library updates.",
     };
   }
 });
@@ -609,20 +609,20 @@ ipcMain.handle('select-sdio-folder', async () => {
     return { success: false, status: sdio.getSdioStatus(app), error: 'Supported on Windows only.' };
   }
   const pick = await dialog.showOpenDialog(mainWindow, {
-    title: 'Select Snappy Driver Installer Origin (SDIO) Folder',
+    title: 'Choose Your Extra Driver Library (SDIO) Folder',
     properties: ['openDirectory'],
   });
   if (pick.canceled || !pick.filePaths || pick.filePaths.length === 0) {
     return { success: false, canceledByUser: true, status: sdio.getSdioStatus(app) };
   }
   const folder = pick.filePaths[0];
-  sdio.saveSettings(app, { sdioDir: folder, expertMode: true });
+  sdio.saveSettings(app, { sdioDir: folder });
   const updated = sdio.getSdioStatus(app);
   if (!updated.installed) {
     return {
       success: false,
       status: updated,
-      error: 'No SDIO_x64_R*.exe or SDIO_R*.exe found inside selected folder.',
+      error: 'No SDIO program file (SDIO_x64_R*.exe or SDIO_R*.exe) was found in that folder.',
     };
   }
   sdio.configureSdioCfg(updated.sdioDir, updated.expertMode);
@@ -631,7 +631,7 @@ ipcMain.handle('select-sdio-folder', async () => {
 
 ipcMain.handle('set-sdio-expert-mode', async (_event, enabled) => {
   const expert = Boolean(enabled);
-  sdio.saveSettings(app, { expertMode: expert });
+  sdio.saveSettings(app, { expertMode: expert, advancedDetails: expert });
   const status = sdio.getSdioStatus(app);
   if (status.sdioDir) {
     sdio.configureSdioCfg(status.sdioDir, expert);
@@ -641,7 +641,7 @@ ipcMain.handle('set-sdio-expert-mode', async (_event, enabled) => {
 
 ipcMain.handle('launch-sdio-expert', async () => {
   if (process.platform !== 'win32') {
-    return { success: false, error: 'SDIO Expert GUI is supported on Windows only.' };
+    return { success: false, error: 'The SDIO app can only be opened on Windows.' };
   }
   return await sdio.launchSdioExpertGui(app);
 });
@@ -671,7 +671,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
       success: false,
       results: [],
       logs: [],
-      error: 'Real Windows driver installation is only supported on Windows.',
+      error: 'Installing drivers is only supported on Windows.',
     };
   }
 
@@ -690,7 +690,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
       success: false,
       results: [],
       logs: [],
-      error: 'No valid Windows Update, Microsoft Catalog, or SDIO DriverPack targets were provided.',
+      error: 'No downloadable driver updates were selected.',
     };
   }
 
@@ -732,7 +732,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
       type: 'step',
       target: 'CATALOG',
       status: 'running',
-      message: `Resolving direct Microsoft Update Catalog .cab URLs for ${catalogTargets.length} driver(s)...`,
+      message: `Finding Microsoft download links for ${catalogTargets.length} driver(s)...`,
     });
 
     for (const ct of catalogTargets) {
@@ -741,14 +741,14 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           type: 'node',
           target: ct.updateId,
           status: 'downloading',
-          message: `Resolving .cab URL for ${ct.name}...`,
+          message: `Looking up download for ${ct.name}...`,
         });
 
         const cabUrls = await resolveCatalogCabUrls(ct.updateId);
         if (cabUrls.length === 0) {
           recordPreFailure(
             ct,
-            `No direct .cab archive found in Microsoft Update Catalog for ${ct.name}. Use OEM Portal or MS Catalog link.`
+            `No direct download was found on Microsoft Update Catalog for ${ct.name}. Try the Manufacturer Website link instead.`
           );
           continue;
         }
@@ -759,18 +759,18 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           type: 'node',
           target: ct.updateId,
           status: 'downloading',
-          message: `Downloading Microsoft-signed .cab for ${ct.name}...`,
+          message: `Downloading official update for ${ct.name}...`,
         });
 
         const dlRes = await resilientFetch(cabUrl, { headers: { 'User-Agent': BROWSER_UA } });
         if (!dlRes.ok || !dlRes.body) {
-          throw new Error(`HTTP ${dlRes.status} downloading ${cabUrl}`);
+          throw new Error(`Couldn't download update (server returned ${dlRes.status}).`);
         }
 
         await pipeline(Readable.fromWeb(dlRes.body), fs.createWriteStream(cabFile));
         const stat = fs.statSync(cabFile);
         if (stat.size === 0 || !verifyCabMagicHeader(cabFile)) {
-          throw new Error(`Downloaded file for ${ct.name} failed Microsoft Cabinet (MSCF) header check.`);
+          throw new Error(`Downloaded file for ${ct.name} appears corrupted (invalid package header).`);
         }
 
         // Verify CDN-embedded SHA-1 checksum when present in Microsoft's archive filename.
@@ -778,14 +778,14 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
         if (urlSha1Match) {
           const actualSha1 = await computeFileHash(cabFile, 'sha1');
           if (actualSha1 !== urlSha1Match[1].toLowerCase()) {
-            throw new Error(`CDN SHA-1 mismatch for ${ct.name}: expected ${urlSha1Match[1]}, got ${actualSha1}.`);
+            throw new Error(`File safety check failed (checksum mismatch) for ${ct.name}.`);
           }
         }
 
         // Record authoritative SHA-256 so the UAC-elevated script re-verifies before `pnputil.exe`.
         const cabSha256 = await computeFileHash(cabFile, 'sha256');
         const sizeMb = (stat.size / (1024 * 1024)).toFixed(1);
-        const dlMsg = `Downloaded ${ct.name} (${sizeMb} MB .cab) · SHA-256: ${cabSha256}`;
+        const dlMsg = `Downloaded ${ct.name} (${sizeMb} MB) and verified file fingerprint.`;
         preLogs.push(dlMsg);
         emitPatchProgress({ type: 'log', message: dlMsg });
 
@@ -798,7 +798,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
       } catch (err) {
         recordPreFailure(
           ct,
-          err instanceof Error ? err.message : `Failed to download .cab for ${ct.name}`
+          err instanceof Error ? err.message : `Couldn't download update for ${ct.name}.`
         );
       }
     }
@@ -809,14 +809,14 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
   if (sdioTargets.length > 0) {
     if (!sdioStatus.installed || !sdioStatus.exePath || !sdioStatus.sdioDir) {
       for (const st of sdioTargets) {
-        recordPreFailure(st, `SDIO binary not found locally for ${st.name}. Configure SDIO first.`);
+        recordPreFailure(st, `The Extra Driver Library isn't set up yet for ${st.name}. Open Driver Library first.`);
       }
     } else {
       emitPatchProgress({
         type: 'step',
         target: 'CATALOG',
         status: 'running',
-        message: `Preparing ${sdioTargets.length} SDIO DriverPack package(s)...`,
+        message: `Preparing ${sdioTargets.length} driver package(s) from the Extra Driver Library...`,
       });
 
       for (const st of sdioTargets) {
@@ -832,7 +832,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
             type: 'node',
             target: st.updateId,
             status: 'downloading',
-            message: `Downloading ${path.basename(st.packName)} via SDIO HTTPS WebSeed...`,
+            message: `Downloading driver package for ${st.name}...`,
           });
           try {
             packPath = await sdio.downloadDriverPackViaWebSeed(
@@ -842,9 +842,9 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
               emitPatchProgress
             );
           } catch (webErr) {
-            const errMsg = webErr instanceof Error ? webErr.message : `HTTPS WebSeed unavailable for ${st.packName}`;
-            preLogs.push(`HTTPS WebSeed notice for ${st.packName}: ${errMsg}`);
-            emitPatchProgress({ type: 'log', message: `HTTPS WebSeed notice: ${errMsg}` });
+            const errMsg = webErr instanceof Error ? webErr.message : `Direct download unavailable for ${st.packName}`;
+            preLogs.push(`Download notice for ${st.packName}: ${errMsg}`);
+            emitPatchProgress({ type: 'log', message: `Download notice: ${errMsg}` });
           }
         }
 
@@ -859,7 +859,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
             type: 'node',
             target: st.updateId,
             status: 'downloading',
-            message: `Extracting ${path.basename(safeInfPath)} from ${path.basename(packPath)}...`,
+            message: `Unpacking driver files for ${st.name}...`,
           });
 
           try {
@@ -876,9 +876,9 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
             });
             const manifest = await computeDirectoryManifestSha256(outDir);
             if (manifest.fileCount === 0) {
-              throw new Error(`No driver files extracted from ${path.basename(packPath)}.`);
+              throw new Error(`No driver files were found inside ${path.basename(packPath)}.`);
             }
-            const msg = `Extracted ${st.name} (${manifest.fileCount} files) · Manifest SHA-256: ${manifest.sha256}`;
+            const msg = `Unpacked ${st.name} (${manifest.fileCount} files) and recorded file fingerprint.`;
             preLogs.push(msg);
             emitPatchProgress({ type: 'log', message: msg });
             sdioExtractDirs.push({
@@ -890,7 +890,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           } catch (err) {
             recordPreFailure(
               st,
-              err instanceof Error ? err.message : `Failed to extract ${path.basename(packPath)}`
+              err instanceof Error ? err.message : `Couldn't unpack ${path.basename(packPath)}.`
             );
           }
         } else {
@@ -898,13 +898,13 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           sdioOnlineTargets.push({
             updateId: st.updateId,
             title: st.name,
-            packName: st.packName || 'SDIO DriverPack',
+            packName: st.packName || 'Extra Driver Library package',
           });
           emitPatchProgress({
             type: 'node',
             target: st.updateId,
             status: 'downloading',
-            message: `${st.packName || 'DriverPack'} not resolved via HTTPS; scheduling elevated SDIO fallback...`,
+            message: `Using backup download method for ${st.name}...`,
           });
         }
       }
@@ -968,7 +968,7 @@ function Test-ExtractedAuthenticode([string]$dirPath, [string]$uid, [string]$tit
   foreach ($sf in $sigFiles) {
     $sig = Get-AuthenticodeSignature -FilePath $sf.FullName -ErrorAction SilentlyContinue
     if ($sig -and $sig.Status -eq 'HashMismatch') {
-      $msg = "Corrupted digital signature (HashMismatch) on $($sf.Name) inside $title; blocked pnputil.exe."
+      $msg = "File safety check failed (corrupted digital signature HashMismatch on $($sf.Name)) for $title; installation blocked."
       Write-JobLog "NODE|$uid|failed|$msg"
       return [PSCustomObject]@{ ok = $false; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $sha; message = $msg } }
     }
@@ -979,27 +979,26 @@ function Test-ExtractedAuthenticode([string]$dirPath, [string]$uid, [string]$tit
 function Invoke-PnpUtilPackage([string]$extractDir, [string]$uid, [string]$title, [string]$sha, [string]$prefixLabel) {
   $infFiles = @(Get-ChildItem -Path $extractDir -Filter '*.inf' -Recurse -ErrorAction SilentlyContinue)
   if ($infFiles.Count -eq 0) {
-    $msg = "No .inf setup files found inside verified archive for $title."
+    $msg = "No driver setup files (.inf) were found inside the download for $title."
     Write-JobLog "NODE|$uid|failed|$msg"
     return [PSCustomObject]@{ ok = $false; reboot = $false; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 4; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $sha; message = $msg } }
   }
 
-  Write-JobLog "NODE|$uid|installing|Running pnputil.exe /add-driver *.inf /subdirs /install for $title..."
+  Write-JobLog "NODE|$uid|installing|Installing $title..."
   $pnpOut = & pnputil.exe /add-driver "$extractDir\\*.inf" /subdirs /install 2>&1 | Out-String
   $pnpCode = $LASTEXITCODE
 
   if ($pnpCode -eq 0 -or $pnpCode -eq 3010) {
     $rebootReq = ($pnpCode -eq 3010)
     $nodeStatus = if ($rebootReq) { 'reboot_required' } else { 'done' }
-    $shortSha = $sha.Substring(0, [Math]::Min(12, $sha.Length))
-    $msg = if ($rebootReq) { "$prefixLabel installed $title [SHA-256: $shortSha...] (Reboot required)." } else { "$prefixLabel installed $title [SHA-256: $shortSha...] (ExitCode=0)." }
+    $msg = if ($rebootReq) { "Installed $title (restart required)." } else { "Installed $title." }
     Write-JobLog "NODE|$uid|$nodeStatus|$msg"
     return [PSCustomObject]@{ ok = $true; reboot = $rebootReq; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $rebootReq; status = $nodeStatus; sha256 = $sha; message = $msg } }
   }
 
   $cleanOut = ($pnpOut -replace '\s+', ' ').Trim()
   if ($cleanOut.Length -gt 220) { $cleanOut = $cleanOut.Substring(0, 220) + '...' }
-  $msg = "pnputil.exe exited with code $pnpCode for $title ($cleanOut)"
+  $msg = "Couldn't install $title (error code $pnpCode: $cleanOut)"
   Write-JobLog "NODE|$uid|failed|$msg"
   return [PSCustomObject]@{ ok = $false; reboot = $false; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $sha; message = $msg } }
 }
@@ -1014,7 +1013,7 @@ $sdioDir = [string]$cfg.sdioDir
 $doRestore = [bool]$cfg.createRestorePoint
 
 $restoreStatus = 'skipped'
-$restoreMsg = 'System Restore checkpoint bypassed by operator.'
+$restoreMsg = 'Safety restore point was turned off.'
 $outcomes = @()
 $anyReboot = $false
 $overallSuccess = $true
@@ -1022,22 +1021,22 @@ $fatalError = ''
 
 try {
   if ($doRestore) {
-    Write-JobLog "STEP|RESTORE|running|Creating Windows System Restore point (Checkpoint-Computer)..."
+    Write-JobLog "STEP|RESTORE|running|Saving a Windows System Restore point..."
     try {
       Enable-ComputerRestore -Drive "$env:SystemDrive\\" -ErrorAction SilentlyContinue
-      Checkpoint-Computer -Description "PatchBay-DriverPatch" -RestorePointType "MODIFY_SETTINGS" -ErrorAction Stop
+      Checkpoint-Computer -Description "PatchBay-DriverUpdate" -RestorePointType "MODIFY_SETTINGS" -ErrorAction Stop
       $restoreStatus = 'created'
-      $restoreMsg = 'Windows System Restore point created.'
+      $restoreMsg = 'Windows System Restore point saved.'
       Write-JobLog "STEP|RESTORE|done|$restoreMsg"
     } catch {
       $errTxt = $_.Exception.Message
       if ($errTxt -match '1058|frequency|already been created|within the past') {
         $restoreStatus = 'recent_exists'
-        $restoreMsg = 'A Windows System Restore point was already created within the last 24h; continuing.'
+        $restoreMsg = 'A Windows System Restore point was already saved recently; continuing.'
         Write-JobLog "STEP|RESTORE|done|$restoreMsg"
       } else {
         $restoreStatus = 'skipped'
-        $restoreMsg = "System Restore unavailable ($errTxt); continuing."
+        $restoreMsg = "Couldn't create a System Restore point ($errTxt); continuing anyway."
         Write-JobLog "STEP|RESTORE|skipped|$restoreMsg"
       }
     }
@@ -1047,7 +1046,7 @@ try {
 
   # Phase A: Install Windows Update Agent (WUA) packages
   if ($wuaIds.Count -gt 0) {
-    Write-JobLog "STEP|CATALOG|running|Authenticating Windows Update Agent (WUA) packages..."
+    Write-JobLog "STEP|CATALOG|running|Checking Windows Update for selected drivers..."
     $session = New-Object -ComObject Microsoft.Update.Session
     $searcher = $session.CreateUpdateSearcher()
     try { $searcher.Online = $true } catch {}
@@ -1063,14 +1062,14 @@ try {
     }
 
     if ($matched.Count -eq 0) {
-      Write-JobLog "STEP|CATALOG|failed|Windows Update returned 0 matching pending packages."
+      Write-JobLog "STEP|CATALOG|failed|Windows Update no longer has matching pending updates."
       if ($cabPackages.Count -eq 0 -and $sdioExtractDirs.Count -eq 0 -and $sdioOnlineTargets.Count -eq 0) {
         $overallSuccess = $false
-        $fatalError = 'Windows Update returned 0 matching pending packages.'
+        $fatalError = 'Windows Update no longer has matching pending updates.'
       }
     } else {
-      Write-JobLog "STEP|CATALOG|done|Authenticated $($matched.Count) Windows Update package(s)."
-      Write-JobLog "STEP|PNPUTIL|running|Downloading & installing WUA driver packages..."
+      Write-JobLog "STEP|CATALOG|done|Found $($matched.Count) Windows Update driver(s)."
+      Write-JobLog "STEP|PNPUTIL|running|Downloading and installing Windows Update drivers..."
 
       foreach ($u in $matched) {
         $uid = [string]$u.Identity.UpdateID
@@ -1086,13 +1085,13 @@ try {
 
         if ($dlCode -ne 2 -and $dlCode -ne 3) {
           $overallSuccess = $false
-          $msg = "Download failed for $title (ResultCode=$dlCode)"
+          $msg = "Couldn't download $title (code $dlCode)."
           Write-JobLog "NODE|$uid|failed|$msg"
           $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $dlCode; hresult = ''; rebootRequired = $false; status = 'failed'; message = $msg }
           continue
         }
 
-        Write-JobLog "NODE|$uid|installing|Installing $title via Windows Update..."
+        Write-JobLog "NODE|$uid|installing|Installing $title..."
         $installer = $session.CreateUpdateInstaller()
         $installer.Updates = $coll
         $instRes = $installer.Install()
@@ -1104,12 +1103,12 @@ try {
         if ($instCode -eq 2 -or $instCode -eq 3) {
           if ($rebootReq) { $anyReboot = $true }
           $nodeStatus = if ($rebootReq) { 'reboot_required' } else { 'done' }
-          $msg = if ($rebootReq) { "Installed $title (Reboot required)." } else { "Installed $title successfully." }
+          $msg = if ($rebootReq) { "Installed $title (restart required)." } else { "Installed $title." }
           Write-JobLog "NODE|$uid|$nodeStatus|$msg"
           $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $instCode; hresult = $hrHex; rebootRequired = $rebootReq; status = $nodeStatus; message = $msg }
         } else {
           $overallSuccess = $false
-          $msg = "Install failed for $title (ResultCode=$instCode, HResult=$hrHex)"
+          $msg = "Couldn't install $title (code $instCode, $hrHex)."
           Write-JobLog "NODE|$uid|failed|$msg"
           $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $instCode; hresult = $hrHex; rebootRequired = $false; status = 'failed'; message = $msg }
         }
@@ -1119,8 +1118,8 @@ try {
 
   # Phase B: Verify SHA-256 + Signatures, extract .CAB, and install via pnputil.exe
   if ($cabPackages.Count -gt 0) {
-    Write-JobLog "STEP|CATALOG|done|Verified $($cabPackages.Count) downloaded Microsoft Catalog .cab package(s)."
-    Write-JobLog "STEP|SHA256|running|Verifying cryptographic SHA-256 digests & signatures prior to pnputil.exe..."
+    Write-JobLog "STEP|CATALOG|done|Downloaded $($cabPackages.Count) Microsoft driver package(s)."
+    Write-JobLog "STEP|SHA256|running|Checking file safety and digital signatures..."
     $shaAllOk = $true
     $verifiedCabs = @()
 
@@ -1129,11 +1128,11 @@ try {
       $title = [string]$pkg.title
       $cabFile = [string]$pkg.cabPath
       $expectedSha = ([string]$pkg.expectedSha256).ToLowerInvariant()
-      Write-JobLog "NODE|$uid|verifying|Checking SHA-256 digest & signature for $title..."
+      Write-JobLog "NODE|$uid|verifying|Checking file safety for $title..."
 
       if (-not (Test-Path $cabFile) -or [string]::IsNullOrWhiteSpace($expectedSha)) {
         $shaAllOk = $false; $overallSuccess = $false
-        $msg = "SHA-256 integrity check failed: missing .cab or expected digest for $title; blocked pnputil.exe."
+        $msg = "File safety check failed (SHA-256 fingerprint missing) for $title; installation blocked."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = ''; message = $msg }
         continue
@@ -1142,7 +1141,7 @@ try {
       $actualSha = (Get-FileHash -Path $cabFile -Algorithm SHA256).Hash.ToLowerInvariant()
       if ($actualSha -ne $expectedSha) {
         $shaAllOk = $false; $overallSuccess = $false
-        $msg = "SHA-256 mismatch for $title (expected $expectedSha, got $actualSha); blocked pnputil.exe."
+        $msg = "File safety check failed (SHA-256 mismatch) for $title; installation blocked."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
         continue
@@ -1151,7 +1150,7 @@ try {
       $cabSig = Get-AuthenticodeSignature -FilePath $cabFile -ErrorAction SilentlyContinue
       if ($cabSig -and $cabSig.Status -eq 'HashMismatch') {
         $shaAllOk = $false; $overallSuccess = $false
-        $msg = "Authenticode signature HashMismatch detected on $title .cab; blocked pnputil.exe."
+        $msg = "File safety check failed (digital signature HashMismatch) for $title; installation blocked."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
         continue
@@ -1162,7 +1161,7 @@ try {
       & expand.exe -F:* $cabFile $extractDir | Out-Null
       if ($LASTEXITCODE -ne 0) {
         $shaAllOk = $false; $overallSuccess = $false
-        $msg = "expand.exe failed extracting $title .cab (ExitCode=$LASTEXITCODE); blocked pnputil.exe."
+        $msg = "Couldn't unpack the downloaded file for $title (error code $LASTEXITCODE)."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $LASTEXITCODE; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
         continue
@@ -1175,20 +1174,20 @@ try {
         continue
       }
 
-      Write-JobLog "NODE|$uid|verifying|SHA-256 verified ($($actualSha.Substring(0,16))...) for $title."
+      Write-JobLog "NODE|$uid|verifying|File safety check passed for $title."
       $verifiedCabs += [PSCustomObject]@{ updateId = $uid; title = $title; extractDir = $extractDir; sha256 = $actualSha }
     }
 
     if ($shaAllOk) {
-      Write-JobLog "STEP|SHA256|done|Cryptographic SHA-256 integrity verified for $($verifiedCabs.Count) .cab package(s)."
+      Write-JobLog "STEP|SHA256|done|File safety check passed for $($verifiedCabs.Count) package(s)."
     } else {
-      Write-JobLog "STEP|SHA256|failed|One or more packages failed SHA-256 integrity verification."
+      Write-JobLog "STEP|SHA256|failed|One or more files failed the safety check."
     }
 
     if ($verifiedCabs.Count -gt 0) {
-      Write-JobLog "STEP|PNPUTIL|running|Installing verified .inf drivers via pnputil.exe..."
+      Write-JobLog "STEP|PNPUTIL|running|Installing verified driver updates..."
       foreach ($vpkg in $verifiedCabs) {
-        $pnpRes = Invoke-PnpUtilPackage -extractDir ([string]$vpkg.extractDir) -uid ([string]$vpkg.updateId) -title ([string]$vpkg.title) -sha ([string]$vpkg.sha256) -prefixLabel 'pnputil.exe'
+        $pnpRes = Invoke-PnpUtilPackage -extractDir ([string]$vpkg.extractDir) -uid ([string]$vpkg.updateId) -title ([string]$vpkg.title) -sha ([string]$vpkg.sha256) -prefixLabel 'Windows'
         if ($pnpRes.reboot) { $anyReboot = $true }
         if (-not $pnpRes.ok) { $overallSuccess = $false }
         $outcomes += $pnpRes.outcome
@@ -1198,8 +1197,8 @@ try {
 
   # Phase C: Verify SHA-256 manifest + signatures on extracted SDIO DriverPacks, then install via pnputil.exe
   if ($sdioExtractDirs.Count -gt 0) {
-    Write-JobLog "STEP|CATALOG|done|Prepared $($sdioExtractDirs.Count) extracted SDIO DriverPack package(s)."
-    Write-JobLog "STEP|SHA256|running|Verifying SDIO package SHA-256 manifests & Authenticode signatures prior to pnputil.exe..."
+    Write-JobLog "STEP|CATALOG|done|Unpacked $($sdioExtractDirs.Count) driver library package(s)."
+    Write-JobLog "STEP|SHA256|running|Checking file safety and digital signatures..."
     $sdioShaOk = $true
     $verifiedSdio = @()
 
@@ -1208,7 +1207,7 @@ try {
       $title = [string]$pkg.title
       $extractDir = [string]$pkg.extractDir
       $expectedSha = ([string]$pkg.expectedSha256).ToLowerInvariant()
-      Write-JobLog "NODE|$uid|verifying|Computing SHA-256 manifest for extracted SDIO package $title..."
+      Write-JobLog "NODE|$uid|verifying|Checking file safety for $title..."
 
       $allFiles = @(Get-ChildItem -Path $extractDir -File -Recurse)
       $rootPrefixLen = if ($extractDir.EndsWith('\')) { $extractDir.Length } else { $extractDir.Length + 1 }
@@ -1227,33 +1226,33 @@ try {
 
       if ([string]::IsNullOrWhiteSpace($expectedSha) -or $actualSha -ne $expectedSha) {
         $sdioShaOk = $false; $overallSuccess = $false
-        $msg = "SDIO manifest SHA-256 mismatch for $title (expected $expectedSha, got $actualSha); blocked pnputil.exe."
+        $msg = "File safety check failed (SHA-256 mismatch) for $title; installation blocked."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
         continue
       }
 
-      $sigCheck = Test-ExtractedAuthenticode -dirPath $extractDir -uid $uid -title ("SDIO package " + $title) -sha $actualSha
+      $sigCheck = Test-ExtractedAuthenticode -dirPath $extractDir -uid $uid -title $title -sha $actualSha
       if (-not $sigCheck.ok) {
         $sdioShaOk = $false; $overallSuccess = $false
         $outcomes += $sigCheck.outcome
         continue
       }
 
-      Write-JobLog "NODE|$uid|verifying|SDIO SHA-256 manifest verified ($($actualSha.Substring(0,16))...) for $title."
+      Write-JobLog "NODE|$uid|verifying|File safety check passed for $title."
       $verifiedSdio += [PSCustomObject]@{ updateId = $uid; title = $title; extractDir = $extractDir; sha256 = $actualSha }
     }
 
     if ($sdioShaOk) {
-      Write-JobLog "STEP|SHA256|done|SDIO package SHA-256 integrity verified for $($verifiedSdio.Count) package(s)."
+      Write-JobLog "STEP|SHA256|done|File safety check passed for $($verifiedSdio.Count) package(s)."
     } else {
-      Write-JobLog "STEP|SHA256|failed|One or more SDIO packages failed SHA-256 verification."
+      Write-JobLog "STEP|SHA256|failed|One or more files failed the safety check."
     }
 
     if ($verifiedSdio.Count -gt 0) {
-      Write-JobLog "STEP|PNPUTIL|running|Installing verified SDIO DriverPack .inf package(s) via pnputil.exe..."
+      Write-JobLog "STEP|PNPUTIL|running|Installing verified driver updates..."
       foreach ($pkg in $verifiedSdio) {
-        $pnpRes = Invoke-PnpUtilPackage -extractDir ([string]$pkg.extractDir) -uid ([string]$pkg.updateId) -title ([string]$pkg.title) -sha ([string]$pkg.sha256) -prefixLabel 'SDIO + pnputil.exe'
+        $pnpRes = Invoke-PnpUtilPackage -extractDir ([string]$pkg.extractDir) -uid ([string]$pkg.updateId) -title ([string]$pkg.title) -sha ([string]$pkg.sha256) -prefixLabel 'Driver Library'
         if ($pnpRes.reboot) { $anyReboot = $true }
         if (-not $pnpRes.ok) { $overallSuccess = $false }
         $outcomes += $pnpRes.outcome
@@ -1263,8 +1262,8 @@ try {
 
   # Phase D: Download & install uncached SDIO DriverPacks via elevated SDIO Expert Mode fallback
   if ($sdioOnlineTargets.Count -gt 0 -and (Test-Path $sdioExePath)) {
-    Write-JobLog "STEP|CATALOG|running|Downloading & installing SDIO DriverPacks via elevated SDIO engine..."
-    Write-JobLog "STEP|PNPUTIL|running|Executing SDIO script (get driverpacks updates -> select missing better newer -> install)..."
+    Write-JobLog "STEP|CATALOG|running|Downloading drivers via Extra Driver Library..."
+    Write-JobLog "STEP|PNPUTIL|running|Installing driver library updates..."
     $sdioLogsDir = Join-Path $jobDir 'sdio_logs'
     New-Item -ItemType Directory -Path $sdioLogsDir -Force | Out-Null
     $sdioScriptPath = Join-Path $jobDir 'sdio_install.txt'
@@ -1283,7 +1282,7 @@ try {
     [System.IO.File]::WriteAllText($sdioScriptPath, $sdioScriptBody, $utf8NoBom)
 
     foreach ($st in $sdioOnlineTargets) {
-      Write-JobLog "NODE|$($st.updateId)|installing|SDIO downloading & installing $($st.packName) for $($st.title)..."
+      Write-JobLog "NODE|$($st.updateId)|installing|Downloading and installing update for $($st.title)..."
     }
 
     $proc = Start-Process -FilePath $sdioExePath -ArgumentList @('-nogui', '-expertmode', '-norestorepnt', "-log_dir:$sdioLogsDir", "-script:$sdioScriptPath") -WorkingDirectory $sdioDir -Wait -PassThru -WindowStyle Hidden
@@ -1298,12 +1297,12 @@ try {
         $rebootReq = ($sdioLogTxt -match 'reboot')
         if ($rebootReq) { $anyReboot = $true }
         $nodeStatus = if ($rebootReq) { 'reboot_required' } else { 'done' }
-        $msg = "SDIO installed $title from $($st.packName)."
+        $msg = "Installed $title."
         Write-JobLog "NODE|$uid|$nodeStatus|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 0; hresult = ''; rebootRequired = $rebootReq; status = $nodeStatus; message = $msg }
       } else {
         $overallSuccess = $false
-        $msg = "SDIO DriverPack download/install did not complete (ExitCode=$sdioCode). Use Launch SDIO Expert GUI if BitTorrent is throttled or blocked."
+        $msg = "Couldn't finish downloading or installing $title (code $sdioCode). Try opening the SDIO app directly if your network blocks downloads."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $sdioCode; hresult = ''; rebootRequired = $false; status = 'failed'; message = $msg }
       }
@@ -1311,9 +1310,9 @@ try {
   }
 
   if ($overallSuccess) {
-    Write-JobLog "STEP|PNPUTIL|done|Elevated Windows driver installation completed."
+    Write-JobLog "STEP|PNPUTIL|done|All driver updates finished."
   } else {
-    Write-JobLog "STEP|PNPUTIL|failed|One or more driver installations did not complete."
+    Write-JobLog "STEP|PNPUTIL|failed|Some driver updates couldn't finish."
   }
 } catch {
   $overallSuccess = $false
@@ -1389,8 +1388,8 @@ $finalPayload = @{
     results: cabFailures,
     logs: collectedLogs,
     error: canceled
-      ? 'Administrator permission (UAC) was declined. No drivers were modified.'
-      : errText || 'Elevated driver installation failed to return a result.',
+      ? 'Windows administrator permission was declined. No drivers were changed.'
+      : errText || "Driver installation didn't return a result.",
   };
 });
 
@@ -1402,14 +1401,14 @@ ipcMain.handle('install-local-inf', async () => {
   if (process.platform !== 'win32') {
     return {
       success: false,
-      error: 'pnputil.exe INF installation is only supported on Windows.',
+      error: 'Installing a driver file is only supported on Windows.',
     };
   }
 
   const pick = await dialog.showOpenDialog(mainWindow, {
-    title: 'Select Extracted Windows Driver .INF Package',
+    title: 'Choose a Driver Setup File (.inf)',
     properties: ['openFile'],
-    filters: [{ name: 'Windows Driver Setup Information (*.inf)', extensions: ['inf'] }],
+    filters: [{ name: 'Driver Setup Files (*.inf)', extensions: ['inf'] }],
   });
 
   if (pick.canceled || !pick.filePaths || pick.filePaths.length === 0) {
@@ -1472,7 +1471,7 @@ exit $code
       canceledByUser: true,
       infPath,
       sha256: expectedInfSha256,
-      error: 'Administrator permission (UAC) was declined. INF was not installed.',
+      error: 'Windows administrator permission was declined. The driver file was not installed.',
     };
   }
 
@@ -1481,8 +1480,8 @@ exit $code
     success: succeeded,
     infPath,
     sha256: expectedInfSha256,
-    output: pnpOutput || (exitCode === 0 ? 'Driver package added and installed via pnputil.exe.' : errText),
-    error: succeeded ? undefined : pnpOutput || errText || `pnputil.exe exited with code ${exitCode}`,
+    output: pnpOutput || (exitCode === 0 ? 'Driver installed successfully.' : errText),
+    error: succeeded ? undefined : pnpOutput || errText || `Couldn't install the driver file (error code ${exitCode}).`,
   };
 });
 
@@ -1561,7 +1560,7 @@ ipcMain.handle('scan-disk-usage', async () => ({
   volumes: [],
   categories: [],
   totalReclaimableBytes: 0,
-  warnings: ['Disk Cleaner engine (electron/diskCleaner.cjs) is scheduled for Phase 2.'],
+  warnings: ["Disk Cleanup isn't available in this version yet."],
 }));
 
 ipcMain.handle('analyze-folder-usage', async () => null);
@@ -1573,6 +1572,6 @@ ipcMain.handle('run-disk-cleanup', async (_event, request = {}) => ({
   totalItemsRemoved: 0,
   totalSkippedLocked: 0,
   outcomes: [],
-  logs: ['Disk cleanup engine (electron/diskCleaner.cjs) is scheduled for Phase 2.'],
+  logs: ["Disk Cleanup isn't available in this version yet."],
   error: 'NOT_IMPLEMENTED',
 }));

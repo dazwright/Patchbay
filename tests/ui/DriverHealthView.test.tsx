@@ -158,32 +158,32 @@ describe('DriverHealthView (Section 02 UI)', () => {
       expect(screen.getByText('64')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('CRITICAL')).toBeInTheDocument();
+    expect(screen.getByText('Critical')).toBeInTheDocument();
     expect(screen.getByText(/Access denied reading C:\\Windows\\Minidump/i)).toBeInTheDocument();
-    expect(screen.getByText('CODE 43')).toBeInTheDocument();
+    expect(screen.getByText('Code 43')).toBeInTheDocument();
     expect(screen.getByText('oem42.inf')).toBeInTheDocument();
     expect(screen.getAllByText('-15 pts', { exact: false })).toHaveLength(2);
     expect(screen.getByText('-6 pts', { exact: false })).toBeInTheDocument();
 
-    // Cross-link into Section 01
-    fireEvent.click(screen.getByRole('button', { name: /INSPECT IN SECTION 01/i }));
+    // Cross-link into Drivers tab
+    fireEvent.click(screen.getByRole('button', { name: /View Driver/i }));
     expect(onJumpToDriver).toHaveBeenCalledWith('drv-gpu-4080');
 
-    // Switch to Event Log Crashes tab & expand raw message
-    fireEvent.click(screen.getByRole('tab', { name: /EVENT LOG CRASHES/i }));
-    expect(screen.getByText(/DISPLAY TDR · ID 4101/i)).toBeInTheDocument();
-    expect(screen.getByText(/BUGCHECK · ID 1001/i)).toBeInTheDocument();
+    // Switch to Recent Crashes tab & expand raw message
+    fireEvent.click(screen.getByRole('tab', { name: /Recent Crashes/i }));
+    expect(screen.getByText(/Graphics Freeze · Event 4101/i)).toBeInTheDocument();
+    expect(screen.getByText(/Blue Screen · Event 1001/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /DISPLAY TDR \(1\)/i }));
-    expect(screen.queryByText(/BUGCHECK · ID 1001/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Graphics Freeze \(1\)/i }));
+    expect(screen.queryByText(/Blue Screen · Event 1001/i)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByText(/Display driver nvlddmkm\.sys stopped responding/i));
     expect(
       screen.getByText(/Display driver nvlddmkm stopped responding and has successfully recovered\./i)
     ).toBeInTheDocument();
 
-    // Switch to BSOD Minidumps tab
-    fireEvent.click(screen.getByRole('tab', { name: /BSOD MINIDUMPS/i }));
+    // Switch to Blue Screen Reports tab
+    fireEvent.click(screen.getByRole('tab', { name: /Blue Screen Reports/i }));
     expect(screen.getByText('121026-11421-01.dmp')).toBeInTheDocument();
     expect(screen.getByText('2.00 MB')).toBeInTheDocument();
   });
@@ -194,7 +194,7 @@ describe('DriverHealthView (Section 02 UI)', () => {
       success: false,
       deviceId: richHealthPayload.faultingDevices[0].deviceId,
       canceledByUser: true,
-      message: 'Administrator permission (UAC) was declined. Device was not restarted.',
+      message: 'Windows administrator permission was canceled, so the device was not restarted.',
       error: 'UAC_CANCELED',
     });
 
@@ -202,27 +202,27 @@ describe('DriverHealthView (Section 02 UI)', () => {
     render(<Harness />);
 
     await waitFor(() => {
-      expect(screen.getByText('CODE 43')).toBeInTheDocument();
+      expect(screen.getByText('Code 43')).toBeInTheDocument();
     });
 
-    // Switch lookback window to 7D
-    fireEvent.click(screen.getByRole('button', { name: '7D' }));
+    // Switch lookback window to 7 days
+    fireEvent.click(screen.getByRole('button', { name: '7 days' }));
     await waitFor(() => {
       expect(scanDriverHealth).toHaveBeenCalledWith({ lookbackDays: 7 });
     });
 
     // Trigger UAC restart & verify honest cancellation banner
-    fireEvent.click(screen.getByRole('button', { name: /RESTART DEVICE \(UAC\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Restart Device/i }));
     await waitFor(() => {
       expect(restartPnpDevice).toHaveBeenCalledWith(richHealthPayload.faultingDevices[0].deviceId);
       expect(
-        screen.getByText(/Administrator permission \(UAC\) was declined/i)
+        screen.getByText(/Windows administrator permission was canceled/i)
       ).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Dismiss device restart status/i }));
     expect(
-      screen.queryByText(/Administrator permission \(UAC\) was declined/i)
+      screen.queryByText(/Windows administrator permission was canceled/i)
     ).not.toBeInTheDocument();
   });
 });

@@ -36,13 +36,11 @@ export const MinidumpsPanel: React.FC<MinidumpsPanelProps> = ({ minidumps, lookb
     return (
       <div className="rounded-lg border border-[#34D399]/25 bg-[#070D14]/70 px-6 py-10 text-center space-y-2">
         <CheckCircle2 className="w-7 h-7 text-[#34D399] mx-auto" />
-        <div className="font-mono text-sm font-semibold text-[#34D399]">
-          NO BSOD MINIDUMPS IN LAST {lookbackDays} DAYS
+        <div className="text-sm font-semibold text-[#34D399]">
+          No Blue Screen Crash Reports in the Last {lookbackDays} Days
         </div>
         <p className="text-xs text-slate-400 max-w-md mx-auto">
-          Read-only inspection of <code className="font-mono text-sky-300">C:\Windows\Minidump</code>{' '}
-          found zero <code className="font-mono text-slate-200">.dmp</code> crash dumps within the
-          active lookback window.
+          Windows hasn&apos;t saved any Blue Screen crash files during this period.
         </p>
       </div>
     );
@@ -51,16 +49,16 @@ export const MinidumpsPanel: React.FC<MinidumpsPanelProps> = ({ minidumps, lookb
   return (
     <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 overflow-hidden">
       <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse font-mono text-xs">
+        <table className="w-full text-left border-collapse text-xs">
           <thead>
-            <tr className="border-b border-sky-500/20 bg-[#070D14]/80 text-[11px] text-slate-400">
-              <th className="py-2.5 px-4 font-semibold">DUMP FILE</th>
-              <th className="py-2.5 px-4 font-semibold">PATH</th>
-              <th className="py-2.5 px-4 font-semibold">CAPTURED</th>
-              <th className="py-2.5 px-4 font-semibold text-right">SIZE</th>
+            <tr className="border-b border-sky-500/20 bg-[#070D14]/80 text-xs text-slate-400">
+              <th className="py-2.5 px-4 font-semibold">Crash File</th>
+              <th className="py-2.5 px-4 font-semibold">Folder Location</th>
+              <th className="py-2.5 px-4 font-semibold">Date &amp; Time</th>
+              <th className="py-2.5 px-4 font-semibold text-right">File Size</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-sky-500/10">
+          <tbody className="divide-y divide-sky-500/10 font-mono">
             {minidumps.map((dump) => (
               <tr key={dump.fullPath} className="hover:bg-sky-500/5 transition-colors">
                 <td className="py-2.5 px-4 font-semibold text-rose-400 whitespace-nowrap">

@@ -19,29 +19,29 @@ const SEVERITY_STYLES: Record<
   healthy: {
     stroke: '#34D399',
     badge: 'border-[#34D399]/40 bg-[#34D399]/10 text-[#34D399]',
-    label: 'HEALTHY',
+    label: 'Healthy',
     text: 'text-[#34D399]',
   },
   degraded: {
     stroke: '#FBBF24',
     badge: 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-[#FBBF24]',
-    label: 'DEGRADED',
+    label: 'Needs Attention',
     text: 'text-[#FBBF24]',
   },
   critical: {
     stroke: '#FB7185',
     badge: 'border-rose-500/40 bg-rose-500/15 text-rose-400',
-    label: 'CRITICAL',
+    label: 'Critical',
     text: 'text-rose-400',
   },
 };
 
 const SCAN_STATUS_LABELS: Record<DriverHealthScanPayload['status'], string> = {
-  ok: 'LIVE WMI + EVENT LOG',
-  partial: 'PARTIAL TELEMETRY',
-  preview: 'BROWSER PREVIEW',
-  unavailable: 'UNAVAILABLE',
-  not_implemented: 'PENDING',
+  ok: 'Live Windows Scan',
+  partial: 'Partial Scan',
+  preview: 'Web Preview',
+  unavailable: 'Unavailable',
+  not_implemented: 'Coming Soon',
 };
 
 function formatScanTime(iso?: string): string {
@@ -69,17 +69,17 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
 
   return (
     <section
-      aria-label="Host stability overview"
+      aria-label="PC health overview"
       className="grid grid-cols-1 lg:grid-cols-12 gap-4"
     >
-      {/* Left: Circular Stability Index Gauge */}
+      {/* Left: Circular PC Health Score Gauge */}
       <div className="lg:col-span-4 rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-5 flex items-center gap-5">
         <div className="relative w-24 h-24 shrink-0">
           <svg
             viewBox="0 0 100 100"
             className="w-full h-full -rotate-90"
             role="img"
-            aria-label={`Stability score ${score} out of 100`}
+            aria-label={`PC health score ${score} out of 100`}
           >
             <circle
               cx="50"
@@ -111,33 +111,33 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
         </div>
 
         <div className="min-w-0 space-y-2">
-          <div className="font-mono text-[11px] font-semibold tracking-wider text-slate-400">
-            HOST STABILITY INDEX
+          <div className="text-xs font-semibold text-slate-400">
+            PC Health Score
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 font-mono text-xs font-bold px-2.5 py-0.5 rounded border ${style.badge}`}
+              className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded border ${style.badge}`}
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               {style.label}
             </span>
           </div>
-          <div className="font-mono text-[11px] text-slate-400 space-y-0.5 tabular-nums">
-            <div className="text-[#38BDF8]">
-              {payload ? SCAN_STATUS_LABELS[payload.status] : 'INITIALIZING...'}
+          <div className="text-xs text-slate-400 space-y-0.5">
+            <div className="text-[#38BDF8] font-medium">
+              {payload ? SCAN_STATUS_LABELS[payload.status] : 'Scanning...'}
             </div>
-            <div>
-              WINDOW: {payload?.lookbackDays ?? 30}D · SCANNED: {formatScanTime(payload?.scannedAt)}
+            <div className="font-mono text-[11px] tabular-nums">
+              Last {payload?.lookbackDays ?? 30} days · {formatScanTime(payload?.scannedAt)}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Center: 4 CAD Telemetry KPIs */}
-      <div className="lg:col-span-4 rounded-lg border border-sky-500/20 bg-[#0A131F]/95 p-4 grid grid-cols-2 gap-3 font-mono">
+      {/* Center: 4 Summary Counters */}
+      <div className="lg:col-span-4 rounded-lg border border-sky-500/20 bg-[#0A131F]/95 p-4 grid grid-cols-2 gap-3">
         <div className="rounded border border-sky-500/15 bg-[#070D14]/80 p-3 flex flex-col justify-between">
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>PNP FAULTS</span>
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Hardware Errors</span>
             <AlertTriangle
               className={`w-3.5 h-3.5 ${
                 (summary?.faultingDeviceCount ?? 0) > 0 ? 'text-rose-400' : 'text-slate-500'
@@ -145,7 +145,7 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
             />
           </div>
           <div
-            className={`text-2xl font-bold tabular-nums mt-1 ${
+            className={`font-mono text-2xl font-bold tabular-nums mt-1 ${
               (summary?.faultingDeviceCount ?? 0) > 0 ? 'text-rose-400' : 'text-slate-100'
             }`}
           >
@@ -154,8 +154,8 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
         </div>
 
         <div className="rounded border border-sky-500/15 bg-[#070D14]/80 p-3 flex flex-col justify-between">
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>CRASH EVENTS</span>
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Driver Crashes</span>
             <FileWarning
               className={`w-3.5 h-3.5 ${
                 (summary?.crashEventCount ?? 0) > 0 ? 'text-[#FBBF24]' : 'text-slate-500'
@@ -163,7 +163,7 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
             />
           </div>
           <div
-            className={`text-2xl font-bold tabular-nums mt-1 ${
+            className={`font-mono text-2xl font-bold tabular-nums mt-1 ${
               (summary?.crashEventCount ?? 0) > 0 ? 'text-[#FBBF24]' : 'text-slate-100'
             }`}
           >
@@ -172,8 +172,8 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
         </div>
 
         <div className="rounded border border-sky-500/15 bg-[#070D14]/80 p-3 flex flex-col justify-between">
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>DISPLAY TDR</span>
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Graphics Freezes</span>
             <Activity
               className={`w-3.5 h-3.5 ${
                 (summary?.tdrResetCount ?? 0) > 0 ? 'text-[#38BDF8]' : 'text-slate-500'
@@ -181,7 +181,7 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
             />
           </div>
           <div
-            className={`text-2xl font-bold tabular-nums mt-1 ${
+            className={`font-mono text-2xl font-bold tabular-nums mt-1 ${
               (summary?.tdrResetCount ?? 0) > 0 ? 'text-[#38BDF8]' : 'text-slate-100'
             }`}
           >
@@ -190,8 +190,8 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
         </div>
 
         <div className="rounded border border-sky-500/15 bg-[#070D14]/80 p-3 flex flex-col justify-between">
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>MINIDUMPS</span>
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Blue Screens</span>
             <HardDrive
               className={`w-3.5 h-3.5 ${
                 (summary?.minidumpCount ?? 0) > 0 ? 'text-rose-400' : 'text-slate-500'
@@ -199,7 +199,7 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
             />
           </div>
           <div
-            className={`text-2xl font-bold tabular-nums mt-1 ${
+            className={`font-mono text-2xl font-bold tabular-nums mt-1 ${
               (summary?.minidumpCount ?? 0) > 0 ? 'text-rose-400' : 'text-slate-100'
             }`}
           >
@@ -208,24 +208,24 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
         </div>
       </div>
 
-      {/* Right: Transparent Score Deduction Audit */}
+      {/* Right: Score Breakdown */}
       <div className="lg:col-span-4 rounded-lg border border-sky-500/20 bg-[#0A131F]/95 p-4 flex flex-col">
         <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-sky-500/15">
-          <span className="font-mono text-[11px] font-semibold tracking-wider text-slate-400">
-            SCORE DEDUCTION AUDIT
+          <span className="text-xs font-semibold text-slate-400">
+            What Affected Your Score
           </span>
-          <span className="font-mono text-[11px] text-slate-500 tabular-nums">BASE 100</span>
+          <span className="font-mono text-[11px] text-slate-500 tabular-nums">Out of 100</span>
         </div>
 
         {!summary || summary.scoreDeductions.length === 0 ? (
-          <div className="flex-1 flex items-center gap-2.5 rounded border border-[#34D399]/25 bg-[#34D399]/5 px-3 py-3 font-mono text-xs text-[#34D399]">
+          <div className="flex-1 flex items-center gap-2.5 rounded border border-[#34D399]/25 bg-[#34D399]/5 px-3 py-3 text-xs text-[#34D399]">
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>
-              No stability penalties detected over the last {payload?.lookbackDays ?? 30} days.
+              No crashes or hardware problems found in the last {payload?.lookbackDays ?? 30} days.
             </span>
           </div>
         ) : (
-          <ul className="space-y-1.5 font-mono text-xs flex-1">
+          <ul className="space-y-1.5 text-xs flex-1">
             {summary.scoreDeductions.map((item) => (
               <li
                 key={item.reason}
@@ -234,7 +234,7 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
                 <span className="text-slate-300 leading-snug" title={item.reason}>
                   {item.reason}
                 </span>
-                <span className="text-rose-400 font-bold shrink-0 tabular-nums">
+                <span className="font-mono text-rose-400 font-bold shrink-0 tabular-nums">
                   -{item.points} pts
                 </span>
               </li>

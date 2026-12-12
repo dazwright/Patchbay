@@ -102,7 +102,7 @@ describe('src/services/hardwareScanner.ts', () => {
 
     // SDIO is newest -> installSource and resolveDriverInstallTarget must both pick SDIO.
     expect(driver.installSource).toBe('sdio_pack');
-    expect(driver.fileSize).toBe('SDIO WebSeed');
+    expect(driver.fileSize).toBe('Online download');
     const target = resolveDriverInstallTarget(driver);
     expect(target).toEqual({
       id: driver.id,

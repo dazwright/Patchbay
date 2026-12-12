@@ -16,6 +16,7 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { Cpu, Check, Terminal, Link2 } from 'lucide-react';
 import { DriverItem, SystemSpecs, UpdateSeverity } from '../types/driver';
+import { getPlainCategoryLabel } from '../services/hardwareScanner';
 
 interface TopologyCanvasProps {
   specs: SystemSpecs;
@@ -31,6 +32,7 @@ interface TopologyCanvasProps {
   onOpenWmiModal: () => void;
   isScanning: boolean;
   isCheckingSdio?: boolean;
+  isElectron?: boolean;
   expertMode: boolean;
 }
 
@@ -71,6 +73,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   onOpenWmiModal,
   isScanning,
   isCheckingSdio,
+  isElectron = false,
   expertMode,
 }) => {
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -318,14 +321,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     <section className="flex-1 min-w-0 flex flex-col cad-grid-bg relative overflow-hidden">
       {/* Slim Map Filter & Link Legend Bar */}
       <div className="shrink-0 px-5 lg:px-7 py-2 bg-[#08101A]/90 border-b border-sky-500/15 flex flex-wrap items-center justify-between gap-3 select-none z-20">
-        <div className="flex items-center gap-4 font-mono text-[10px] text-slate-400">
+        <div className="flex items-center gap-4 text-xs text-slate-400">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-4 h-0.5 bg-sky-400/50 inline-block" />
-            <span>Direct Bus Path</span>
+            <span>Hardware connection</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-4 border-t border-dashed border-emerald-400/70 inline-block" />
-            <span>Inter-Driver Link</span>
+            <span>Related devices</span>
           </span>
         </div>
 
@@ -346,8 +349,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           >
             {showUpToDate && <Check className="w-2.5 h-2.5 stroke-[3]" />}
           </span>
-          <span className="font-mono text-[11px] text-slate-200">
-            Show up-to-date drivers &amp; links ({upToDateCount})
+          <span className="text-xs text-slate-200">
+            Show up-to-date devices ({upToDateCount})
           </span>
         </label>
       </div>
@@ -441,7 +444,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           <div
             key={`badge-${t.id}`}
             style={{ left: `${t.midX}px`, top: `${t.midY}px` }}
-            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-20 px-1.5 py-0.5 rounded bg-[#070D14]/95 border border-[#34D399]/60 font-mono text-[9px] text-[#34D399] whitespace-nowrap shadow"
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-20 px-2 py-0.5 rounded bg-[#070D14]/95 border border-[#34D399]/60 text-[10px] font-medium text-[#34D399] whitespace-nowrap shadow"
           >
             {t.label}
           </div>
@@ -459,8 +462,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                   <Cpu className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="font-mono text-[10px] tracking-wider text-[#38BDF8] uppercase">
-                    PCIe Root Complex · CPU Host
+                  <div className="text-[11px] font-medium text-[#38BDF8]">
+                    Your PC · Processor
                   </div>
                   <div className="text-sm font-semibold text-white truncate">
                     {specs.cpuName}
@@ -470,12 +473,12 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
 
               <div className="text-right font-mono text-[11px] tabular-nums shrink-0 hidden sm:block">
                 <div className="text-slate-300">{specs.systemMemory}</div>
-                <div className="text-[10px] text-slate-400">{specs.biosVersion}</div>
+                {expertMode && <div className="text-[10px] text-slate-400">{specs.biosVersion}</div>}
               </div>
             </div>
 
-            <div className="mt-2 pt-2 border-t border-sky-500/15 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
-              <span>{specs.motherboard}</span>
+            <div className="mt-2 pt-2 border-t border-sky-500/15 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+              <span className="truncate">{specs.motherboard}</span>
               <span
                 className={
                   isScanning
@@ -486,18 +489,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                 }
               >
                 {isScanning
-                  ? 'QUERYING WMI, WUA, CATALOG & SDIO...'
+                  ? 'Checking your devices for updates...'
                   : isCheckingSdio
-                  ? 'CHECKING FOR NEW SDIO PACKS...'
+                  ? 'Checking driver library...'
                   : specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
-                  ? 'UPDATE CATALOGS UNAVAILABLE'
+                  ? "Couldn't reach update servers"
                   : outdatedCount > 0
-                  ? `${outdatedCount} ${outdatedCount === 1 ? 'Driver needs updates' : 'Drivers need updates'}`
-                  : specs.sdioScanRan
-                  ? `All Drivers up to date (Catalog + ${specs.sdioStatus?.indexCount || 0} SDIO idx)`
-                  : specs.catalogCheckedCount
-                  ? `All Drivers up to date (${specs.catalogCheckedCount} HWIDs checked)`
-                  : 'All Drivers up to date'}
+                  ? `${outdatedCount} ${outdatedCount === 1 ? 'driver has an update' : 'drivers have updates'}`
+                  : 'All drivers are up to date'}
               </span>
             </div>
           </div>
@@ -509,22 +508,22 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
             <div className="w-10 h-10 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-[#34D399] mb-3">
               <Check className="w-5 h-5" />
             </div>
-            <div className="font-mono text-xs font-semibold text-[#34D399] uppercase tracking-wider">
+            <div className="text-sm font-semibold text-[#34D399]">
               {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
-                ? `Scanned ${drivers.length} Installed Drivers`
-                : `All ${drivers.length} Hardware Drivers Up To Date`}
+                ? `Found ${drivers.length} Installed Drivers`
+                : `All ${drivers.length} Drivers Are Up to Date`}
             </div>
-            <p className="text-xs text-slate-400 mt-1.5">
+            <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
               {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
-                ? `Neither Windows Update Agent nor Microsoft Update Catalog could be reached (${specs.wuaError || 'offline'}). Configure SDIO Packs or enable the filter below to inspect all ${drivers.length} local WMI drivers.`
-                : `Checked Windows Update Agent, ${specs.catalogCheckedCount || 0} Hardware IDs in MS Catalog${specs.sdioScanRan ? `, and ${specs.sdioStatus?.indexCount || 0} SDIO DriverPack indexes` : ''} with 0 newer revisions found. Enable the filter above to inspect all drivers.`}
+                ? `We couldn't reach Microsoft's update servers right now (${specs.wuaError || 'offline'}). Check your internet connection or click below to view your installed devices.`
+                : 'Everything looks good — no newer driver updates were found for your PC. You can view all installed devices below.'}
             </p>
             <button
               type="button"
               onClick={() => onToggleShowUpToDate(true)}
-              className="mt-4 px-3.5 py-1.5 rounded font-mono text-[11px] font-semibold bg-[#0B1624] border border-sky-500/35 hover:border-[#38BDF8] text-[#38BDF8] transition-colors cursor-pointer"
+              className="mt-4 px-3.5 py-1.5 rounded text-xs font-semibold bg-[#0B1624] border border-sky-500/35 hover:border-[#38BDF8] text-[#38BDF8] transition-colors cursor-pointer"
             >
-              Show all {drivers.length} drivers &amp; bus links
+              Show all {drivers.length} devices
             </button>
           </div>
         ) : (
@@ -580,8 +579,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                             }}
                             aria-hidden="true"
                           />
-                          <span className="font-mono text-[11px] font-semibold tracking-wide text-slate-300 truncate">
-                            {node.busLane}
+                          <span className={`${expertMode ? 'font-mono text-[11px]' : 'text-xs'} font-semibold text-slate-300 truncate`}>
+                            {expertMode ? node.busLane : getPlainCategoryLabel(node.category, node.name)}
                           </span>
                         </div>
 
@@ -594,12 +593,12 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                           }}
                           title={
                             !isOutdated
-                              ? 'Driver verified current'
+                              ? 'Already up to date'
                               : node.staged
-                              ? 'Staged for batch patch (click to exclude)'
-                              : 'Excluded from batch patch (click to stage)'
+                              ? 'Selected to update (click to deselect)'
+                              : 'Not selected (click to include in update)'
                           }
-                          aria-label={`Stage ${node.name} for patch`}
+                          aria-label={`Select ${node.name} to update`}
                           className={`w-4 h-4 rounded-sm border flex items-center justify-center transition-colors shrink-0 ${
                             !isOutdated
                               ? 'border-emerald-500/30 bg-emerald-500/10 cursor-default text-[#34D399]'
@@ -620,13 +619,15 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                         {node.name}
                       </div>
 
-                      {/* Upstream Bus Link Caption */}
-                      <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400 mb-2 truncate">
-                        <Link2 className="w-3 h-3 text-sky-400/70 shrink-0" />
-                        <span className="truncate">
-                          {visibleParentName ? `Linked via ${visibleParentName}` : 'Direct CPU Root Lane'}
-                        </span>
-                      </div>
+                      {/* Upstream Bus Link Caption (Advanced mode only) */}
+                      {expertMode && (
+                        <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400 mb-2 truncate">
+                          <Link2 className="w-3 h-3 text-sky-400/70 shrink-0" />
+                          <span className="truncate">
+                            {visibleParentName ? `Connected via ${visibleParentName}` : 'Direct CPU connection'}
+                          </span>
+                        </div>
+                      )}
 
                       {/* Monospace Version Delta */}
                       <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums pt-2 border-t border-sky-500/15">
@@ -644,11 +645,13 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                         ) : (
                           <div className="flex items-center gap-1.5 text-[#34D399]">
                             <span>{node.shortInstalledVersion}</span>
-                            <span className="text-[10px] opacity-80">VERIFIED</span>
+                            <span className="font-sans text-[11px] font-medium opacity-90">Up to date</span>
                           </div>
                         )}
 
-                        <span className="text-[10px] text-slate-500 shrink-0">{node.infFile}</span>
+                        {expertMode && (
+                          <span className="text-[10px] text-slate-500 shrink-0">{node.infFile}</span>
+                        )}
                       </div>
 
                       {expertMode && (
@@ -658,14 +661,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                               ? node.sdioBestMatch.packName
                               : node.sdioExpert?.candidates?.[0]?.packName || node.hardwareId}
                           </span>
-                          <span className="shrink-0 text-[#38BDF8] uppercase">
+                          <span className="shrink-0 text-[#38BDF8]">
                             {node.installSource === 'sdio_pack'
-                              ? 'SDIO'
+                              ? 'Driver Library'
                               : node.installSource === 'windows_update'
-                              ? 'WUA'
+                              ? 'Windows Update'
                               : node.installSource === 'ms_catalog'
-                              ? 'CATALOG'
-                              : 'WMI'}
+                              ? 'MS Catalog'
+                              : 'Installed'}
                           </span>
                         </div>
                       )}
@@ -679,11 +682,11 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       </div>
 
       {/* Bottom Legend Bar */}
-      <footer className="h-10 shrink-0 px-5 bg-[#0A131F] border-t border-sky-500/25 flex items-center justify-between gap-4 font-mono text-[11px] select-none">
+      <footer className="h-10 shrink-0 px-5 bg-[#0A131F] border-t border-sky-500/25 flex items-center justify-between gap-4 text-xs select-none">
         <div className="flex items-center gap-5 overflow-x-auto">
           <div className="flex items-center gap-2 whitespace-nowrap">
             <span className="w-2 h-2 rounded-full bg-[#F43F5E]" />
-            <span className="text-slate-300">CVE Advisory</span>
+            <span className="text-slate-300">Security Update</span>
           </div>
           <div className="flex items-center gap-2 whitespace-nowrap">
             <span className="w-2 h-2 rounded-full bg-[#FBBF24]" />
@@ -691,20 +694,22 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           </div>
           <div className="flex items-center gap-2 whitespace-nowrap">
             <span className="w-2 h-2 rounded-full bg-[#34D399]" />
-            <span className="text-slate-300">Verified Current</span>
+            <span className="text-slate-300">Up to Date</span>
           </div>
         </div>
 
         <div className="flex items-center gap-4 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenWmiModal}
-            className="hidden sm:inline-flex items-center gap-1.5 text-slate-400 hover:text-[#38BDF8] transition-colors cursor-pointer"
-            title="Inspect WMI source or build Windows .exe"
-          >
-            <Terminal className="w-3.5 h-3.5" />
-            <span>WMI_SOURCE</span>
-          </button>
+          {!isElectron && (
+            <button
+              type="button"
+              onClick={onOpenWmiModal}
+              className="hidden sm:inline-flex items-center gap-1.5 text-slate-400 hover:text-[#38BDF8] transition-colors cursor-pointer"
+              title="Import a saved PC driver list"
+            >
+              <Terminal className="w-3.5 h-3.5" />
+              <span>Manual Import</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -712,10 +717,10 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
             className={`inline-flex items-center gap-1.5 font-semibold transition-colors cursor-pointer ${
               autoRestoreArmed ? 'text-[#34D399]' : 'text-[#FBBF24]'
             }`}
-            title="Toggle Windows System Restore checkpoint before patching"
+            title="Save a Windows System Restore point before updating so you can undo changes if needed"
           >
-            <span>AUTO-RESTORE SNAPSHOT:</span>
-            <span>{autoRestoreArmed ? 'ARMED' : 'BYPASSED'}</span>
+            <span>Safety Restore Point:</span>
+            <span>{autoRestoreArmed ? 'On' : 'Off'}</span>
           </button>
         </div>
       </footer>

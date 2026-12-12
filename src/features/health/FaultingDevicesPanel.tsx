@@ -36,12 +36,11 @@ export const FaultingDevicesPanel: React.FC<FaultingDevicesPanelProps> = ({
     return (
       <div className="rounded-lg border border-[#34D399]/25 bg-[#070D14]/70 px-6 py-10 text-center space-y-2">
         <CheckCircle2 className="w-7 h-7 text-[#34D399] mx-auto" />
-        <div className="font-mono text-sm font-semibold text-[#34D399]">
-          ZERO PLUG-AND-PLAY DEVICE FAULTS
+        <div className="text-sm font-semibold text-[#34D399]">
+          No Hardware Errors Found
         </div>
         <p className="text-xs text-slate-400 max-w-md mx-auto">
-          Every inspected <code className="font-mono text-sky-300">Win32_PnPEntity</code> device
-          currently reports <code className="font-mono text-slate-200">ConfigManagerErrorCode = 0</code>.
+          All detected devices on your PC are working normally.
         </p>
       </div>
     );
@@ -71,16 +70,13 @@ export const FaultingDevicesPanel: React.FC<FaultingDevicesPanelProps> = ({
                   )}
                   <h3 className="text-sm font-semibold text-white">{device.name}</h3>
                   <span
-                    className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded border tabular-nums ${badgeClass}`}
+                    className={`font-mono text-[11px] font-semibold px-2 py-0.5 rounded border tabular-nums ${badgeClass}`}
                   >
-                    CODE {device.errorCode}
+                    Code {device.errorCode}
                   </span>
-                  <span className="font-mono text-[11px] text-slate-400 bg-[#070D14] border border-sky-500/15 px-2 py-0.5 rounded">
+                  <span className="text-xs text-slate-400 bg-[#070D14] border border-sky-500/15 px-2 py-0.5 rounded">
                     {device.pnpClass}
                   </span>
-                </div>
-                <div className="font-mono text-[11px] text-slate-400 break-all">
-                  {device.deviceId}
                 </div>
               </div>
 
@@ -89,9 +85,9 @@ export const FaultingDevicesPanel: React.FC<FaultingDevicesPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onJumpToDriver(device.matchedDriverId!)}
-                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 text-[#38BDF8] font-mono text-xs font-semibold transition-colors cursor-pointer"
+                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
                   >
-                    <span>INSPECT IN SECTION 01</span>
+                    <span>View Driver</span>
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -101,53 +97,61 @@ export const FaultingDevicesPanel: React.FC<FaultingDevicesPanelProps> = ({
                   onClick={() => onRestartDevice(device.deviceId)}
                   title={
                     isElectron
-                      ? 'Requests UAC elevation to run pnputil.exe /restart-device'
-                      : 'Requires the Windows desktop app to run UAC-elevated pnputil.exe'
+                      ? 'Restart this device using Windows administrator permission'
+                      : 'Requires the PatchBay Windows desktop app'
                   }
-                  className="h-8 px-3 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#070D14] hover:border-[#38BDF8] disabled:opacity-50 disabled:cursor-not-allowed text-slate-200 hover:text-white font-mono text-xs font-semibold transition-colors cursor-pointer"
+                  className="h-8 px-3 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#070D14] hover:border-[#38BDF8] disabled:opacity-50 disabled:cursor-not-allowed text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <RotateCw className={`w-3.5 h-3.5 ${isRestarting ? 'animate-spin' : ''}`} />
-                  <span>{isRestarting ? 'RESTARTING...' : 'RESTART DEVICE (UAC)'}</span>
+                  <span>{isRestarting ? 'Restarting...' : 'Restart Device'}</span>
                 </button>
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
               <div className="rounded border border-sky-500/15 bg-[#070D14]/75 p-3 space-y-1">
-                <div className="font-mono text-[10px] font-semibold tracking-wider text-slate-400">
-                  WINDOWS FAULT DIAGNOSTIC
+                <div className="text-[11px] font-semibold text-slate-400">
+                  What&apos;s Wrong
                 </div>
                 <p className="text-slate-200 leading-relaxed">{device.errorSummary}</p>
               </div>
               <div className="rounded border border-sky-500/15 bg-[#070D14]/75 p-3 space-y-1">
-                <div className="font-mono text-[10px] font-semibold tracking-wider text-[#38BDF8]">
-                  RECOMMENDED REMEDIATION
+                <div className="text-[11px] font-semibold text-[#38BDF8]">
+                  How to Fix It
                 </div>
                 <p className="text-slate-300 leading-relaxed">{device.remediationHint}</p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 pt-2 border-t border-sky-500/10 font-mono text-[11px] text-slate-400">
-              <span className="inline-flex items-center gap-1">
-                <Cpu className="w-3 h-3 text-slate-500" />
-                STATUS: <strong className="text-slate-200">{device.status}</strong>
-              </span>
-              {device.manufacturer && (
+            <details className="pt-2 border-t border-sky-500/10 text-xs text-slate-400">
+              <summary className="cursor-pointer hover:text-slate-200 select-none inline-flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-slate-500" />
+                <span>Technical details</span>
+              </summary>
+              <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 font-mono text-[11px] text-slate-400">
                 <span>
-                  MFG: <strong className="text-slate-200">{device.manufacturer}</strong>
+                  Status: <strong className="text-slate-200">{device.status}</strong>
                 </span>
-              )}
-              {device.service && (
-                <span>
-                  SERVICE: <strong className="text-slate-200">{device.service}</strong>
-                </span>
-              )}
-              {device.infName && (
-                <span>
-                  INF: <strong className="text-sky-300">{device.infName}</strong>
-                </span>
-              )}
-            </div>
+                {device.manufacturer && (
+                  <span>
+                    Manufacturer: <strong className="text-slate-200">{device.manufacturer}</strong>
+                  </span>
+                )}
+                {device.service && (
+                  <span>
+                    Service: <strong className="text-slate-200">{device.service}</strong>
+                  </span>
+                )}
+                {device.infName && (
+                  <span>
+                    Driver file: <strong className="text-sky-300">{device.infName}</strong>
+                  </span>
+                )}
+                <div className="w-full break-all text-slate-500">
+                  Device ID: {device.deviceId}
+                </div>
+              </div>
+            </details>
           </article>
         );
       })}

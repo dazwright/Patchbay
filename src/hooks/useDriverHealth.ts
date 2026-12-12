@@ -73,7 +73,7 @@ export function useDriverHealth(
         return result;
       } catch (err) {
         if (seq !== scanSeqRef.current) return null;
-        const message = err instanceof Error ? err.message : 'Driver Health scan failed.';
+        const message = err instanceof Error ? err.message : "PC Health scan couldn't complete.";
         setScanError(message);
         return null;
       } finally {
@@ -106,7 +106,7 @@ export function useDriverHealth(
           res = {
             success: false,
             deviceId,
-            message: 'PnP device restart requires the native Windows Electron desktop app.',
+            message: 'Restarting a device requires the PatchBay Windows desktop app.',
             error: 'PREVIEW_MODE',
           };
         }
@@ -117,7 +117,7 @@ export function useDriverHealth(
         }
         return res;
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to restart PnP device.';
+        const message = err instanceof Error ? err.message : "Couldn't restart this device.";
         const failRes: RestartDeviceResult = {
           success: false,
           deviceId,

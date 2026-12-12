@@ -73,21 +73,20 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
   return (
     <main className="flex-1 min-h-0 overflow-y-auto cad-grid-bg p-5 lg:p-7">
       <div className="max-w-6xl mx-auto space-y-5">
-        {/* CAD Section Header */}
+        {/* Section Header */}
         <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold tracking-wider text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
                 <Activity className="w-3.5 h-3.5" />
-                <span>SECTION 02 · DRIVER HEALTH &amp; STABILITY</span>
+                <span>PC Health</span>
               </div>
               <h1 className="text-xl font-bold tracking-tight text-white">
-                Driver Stability &amp; Crash Telemetry
+                PC Stability &amp; Hardware Health
               </h1>
-              <p className="text-xs sm:text-sm text-slate-300 max-w-2xl">
-                Read-only Windows Plug-and-Play fault codes, Display TDR resets, Kernel-PnP load
-                failures, UMDF crashes, WHEA hardware faults, and BSOD minidumps—cross-linked back
-                to Section 01 for driver patching or rollback.
+              <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+                Checks your PC for hardware errors, driver crashes, graphics freezes, and Blue
+                Screen crashes—and links directly to the driver you need to update or restore.
               </p>
             </div>
 
@@ -95,8 +94,8 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               {/* Lookback Window Selector */}
               <div
                 role="group"
-                aria-label="Diagnostic lookback window"
-                className="h-9 p-0.5 inline-flex items-center rounded border border-sky-500/25 bg-[#070D14] font-mono text-xs"
+                aria-label="Time range"
+                className="h-9 p-0.5 inline-flex items-center rounded border border-sky-500/25 bg-[#070D14] text-xs"
               >
                 {HEALTH_LOOKBACK_OPTIONS.map((days) => {
                   const active = lookbackDays === days;
@@ -109,11 +108,11 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
                       aria-pressed={active}
                       className={`h-full px-2.5 rounded transition-colors cursor-pointer disabled:opacity-50 ${
                         active
-                          ? 'bg-[#38BDF8]/20 text-[#38BDF8] font-bold border border-[#38BDF8]/40'
+                          ? 'bg-[#38BDF8]/20 text-[#38BDF8] font-semibold border border-[#38BDF8]/40'
                           : 'text-slate-400 hover:text-slate-200 border border-transparent'
                       }`}
                     >
-                      {days}D
+                      {days} days
                     </button>
                   );
                 })}
@@ -123,58 +122,58 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
                 type="button"
                 disabled={isScanning}
                 onClick={() => void runHealthScan()}
-                className="h-9 px-3 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 disabled:opacity-50 text-[#38BDF8] font-mono text-xs font-semibold transition-colors cursor-pointer"
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 disabled:opacity-50 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
               >
                 <RotateCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-                <span>{isScanning ? 'SCANNING...' : 'RESCAN'}</span>
+                <span>{isScanning ? 'Scanning...' : 'Scan Again'}</span>
               </button>
 
               {isElectron && (
                 <button
                   type="button"
                   onClick={handleOpenDeviceManager}
-                  className="h-9 px-3 inline-flex items-center gap-1.5 rounded border border-[#34D399]/40 bg-[#0B1624] hover:border-[#34D399] text-[#34D399] font-mono text-xs font-semibold transition-colors cursor-pointer"
+                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#34D399]/40 bg-[#0B1624] hover:border-[#34D399] text-[#34D399] text-xs font-semibold transition-colors cursor-pointer"
                 >
-                  <span>DEVICE MANAGER</span>
+                  <span>Device Manager</span>
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={onJumpToUpdates}
-                className="h-9 px-3 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white font-mono text-xs font-semibold transition-colors cursor-pointer"
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>DRIVER UPDATES</span>
+                <span>Back to Drivers</span>
               </button>
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+          <div className="mt-4 pt-3 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-slate-400">
             <span>
-              HOST: <strong className="text-slate-100">{specs.osBuild}</strong>
+              System: <strong className="text-slate-100">{specs.osBuild}</strong>
             </span>
             <span>
-              TRACKED DRIVERS: <strong className="text-[#38BDF8]">{driverCount}</strong>
+              Devices checked: <strong className="font-mono text-[#38BDF8] tabular-nums">{driverCount}</strong>
             </span>
             <span>
-              EXECUTION MODE:{' '}
+              Mode:{' '}
               <strong className={isElectron ? 'text-[#34D399]' : 'text-[#FBBF24]'}>
-                {isElectron ? 'READ-ONLY NON-ELEVATED WMI' : 'BROWSER PREVIEW'}
+                {isElectron ? 'Safe read-only scan' : 'Web preview'}
               </strong>
             </span>
           </div>
         </section>
 
-        {/* Warnings / Degraded Channel Notices */}
+        {/* Warnings / Notices */}
         {warnings.length > 0 && (
           <section
             role="status"
             className="rounded-lg border border-[#FBBF24]/35 bg-[#FBBF24]/8 px-4 py-3 space-y-1.5"
           >
-            <div className="flex items-center gap-2 font-mono text-[11px] font-semibold text-[#FBBF24]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#FBBF24]">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>DIAGNOSTIC TELEMETRY NOTICES</span>
+              <span>Scan Notes</span>
             </div>
             <ul className="list-disc pl-5 text-xs text-slate-300 space-y-1">
               {warnings.map((warning) => (
@@ -191,11 +190,11 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
             className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center gap-2.5 text-xs text-rose-200"
           >
             <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-            <span className="font-mono">{scanError}</span>
+            <span>{scanError}</span>
           </section>
         )}
 
-        {/* UAC Restart Device Feedback Banner */}
+        {/* Restart Device Feedback Banner */}
         {lastRestartResult && (
           <section
             role="status"
@@ -217,7 +216,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
                   }`}
                 />
               )}
-              <span className="font-mono break-words">{lastRestartResult.message}</span>
+              <span className="break-words">{lastRestartResult.message}</span>
             </div>
             <button
               type="button"
@@ -230,15 +229,15 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
           </section>
         )}
 
-        {/* Stability Score Gauge, KPIs & Score Deduction Audit */}
+        {/* Stability Score Gauge, KPIs & Score Breakdown */}
         <StabilityScoreCard payload={payload} isScanning={isScanning} />
 
-        {/* Sub-Section Telemetry Matrix */}
+        {/* Sub-Section Health Details */}
         <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 overflow-hidden">
           <div
             role="tablist"
-            aria-label="Driver health telemetry sections"
-            className="flex overflow-x-auto whitespace-nowrap border-b border-sky-500/20 bg-[#070D14]/80 px-3 pt-2 gap-1 font-mono text-xs"
+            aria-label="PC health details"
+            className="flex overflow-x-auto whitespace-nowrap border-b border-sky-500/20 bg-[#070D14]/80 px-3 pt-2 gap-1 text-xs"
           >
             <button
               type="button"
@@ -252,9 +251,9 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               }`}
             >
               <AlertTriangle className="w-3.5 h-3.5" />
-              <span>PNP FAULTING DEVICES</span>
+              <span>Hardware Errors</span>
               <span
-                className={`px-1.5 py-0.5 rounded text-[10px] tabular-nums border ${
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border ${
                   faultingDevices.length > 0
                     ? 'border-rose-500/40 bg-rose-500/15 text-rose-400'
                     : 'border-sky-500/20 bg-[#070D14] text-slate-400'
@@ -276,9 +275,9 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               }`}
             >
               <FileWarning className="w-3.5 h-3.5" />
-              <span>EVENT LOG CRASHES</span>
+              <span>Recent Crashes</span>
               <span
-                className={`px-1.5 py-0.5 rounded text-[10px] tabular-nums border ${
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border ${
                   crashEvents.length > 0
                     ? 'border-[#FBBF24]/40 bg-[#FBBF24]/15 text-[#FBBF24]'
                     : 'border-sky-500/20 bg-[#070D14] text-slate-400'
@@ -300,9 +299,9 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               }`}
             >
               <HardDrive className="w-3.5 h-3.5" />
-              <span>BSOD MINIDUMPS</span>
+              <span>Blue Screen Reports</span>
               <span
-                className={`px-1.5 py-0.5 rounded text-[10px] tabular-nums border ${
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border ${
                   minidumps.length > 0
                     ? 'border-rose-500/40 bg-rose-500/15 text-rose-400'
                     : 'border-sky-500/20 bg-[#070D14] text-slate-400'

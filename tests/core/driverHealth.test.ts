@@ -288,7 +288,7 @@ describe('electron/driverHealth.cjs pure diagnostic helpers', () => {
     expect(tdrOnly.stabilityScore).toBe(94);
     expect(tdrOnly.status).toBe('degraded');
     expect(tdrOnly.tdrResetCount).toBe(1);
-    expect(tdrOnly.scoreDeductions).toEqual([{ reason: '1 Display TDR driver reset', points: 6 }]);
+    expect(tdrOnly.scoreDeductions).toEqual([{ reason: '1 graphics freeze and recovery', points: 6 }]);
 
     // 3. BugCheck 1001 + matching 1 minidump file should NOT double-penalize the same BSOD
     const singleBsod = driverHealth.computeStabilitySummary({
@@ -298,7 +298,7 @@ describe('electron/driverHealth.cjs pure diagnostic helpers', () => {
     expect(singleBsod.stabilityScore).toBe(85);
     expect(singleBsod.minidumpCount).toBe(1);
     expect(singleBsod.scoreDeductions).toEqual([
-      { reason: '1 BSOD BugCheck / crash minidump', points: 15 },
+      { reason: '1 Blue Screen crash', points: 15 },
     ]);
 
     // 4. Active critical PnP fault forces critical status even if score >= 60

@@ -19,14 +19,14 @@ interface CrashEventsPanelProps {
 }
 
 const SOURCE_LABELS: Record<DriverCrashSource, string> = {
-  display_tdr: 'DISPLAY TDR',
-  kernel_pnp: 'KERNEL-PNP',
-  umdf_crash: 'UMDF CRASH',
-  bugcheck: 'BUGCHECK',
-  kernel_power: 'KERNEL-POWER',
-  whea: 'WHEA HW',
-  service_control_manager: 'SCM DRIVER',
-  reliability: 'RELIABILITY',
+  display_tdr: 'Graphics Freeze',
+  kernel_pnp: 'Driver Load Error',
+  umdf_crash: 'Driver Crash',
+  bugcheck: 'Blue Screen',
+  kernel_power: 'Unexpected Restart',
+  whea: 'Hardware Error',
+  service_control_manager: 'Service Error',
+  reliability: 'Stability Alert',
 };
 
 const LEVEL_BADGE_CLASSES: Record<DriverCrashEvent['level'], string> = {
@@ -85,12 +85,12 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
     return (
       <div className="rounded-lg border border-[#34D399]/25 bg-[#070D14]/70 px-6 py-10 text-center space-y-2">
         <CheckCircle2 className="w-7 h-7 text-[#34D399] mx-auto" />
-        <div className="font-mono text-sm font-semibold text-[#34D399]">
-          NO DRIVER CRASH EVENTS IN LAST {lookbackDays} DAYS
+        <div className="text-sm font-semibold text-[#34D399]">
+          No Crashes Found in the Last {lookbackDays} Days
         </div>
         <p className="text-xs text-slate-400 max-w-md mx-auto">
-          No Display TDR resets, Kernel-PnP load failures, UMDF crashes, WHEA hardware faults, or
-          BugCheck records matched the selected lookback window.
+          Windows hasn&apos;t recorded any driver crashes, graphics freezes, or Blue Screen errors
+          during this period.
         </p>
       </div>
     );
@@ -100,7 +100,7 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
     <div className="space-y-3">
       {/* Filter & Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <button
             type="button"
             onClick={() => setSelectedSource('all')}
@@ -110,7 +110,7 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                 : 'border-sky-500/20 bg-[#070D14] text-slate-400 hover:text-slate-200'
             }`}
           >
-            ALL ({events.length})
+            All ({events.length})
           </button>
           {availableSources.map((src) => (
             <button
@@ -134,17 +134,17 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter .sys, ID, message..."
+            placeholder="Search crashes or driver names..."
             aria-label="Filter crash events"
-            className="w-full h-8 pl-8 pr-3 rounded border border-sky-500/20 bg-[#070D14] text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#38BDF8]"
+            className="w-full h-8 pl-8 pr-3 rounded border border-sky-500/20 bg-[#070D14] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#38BDF8]"
           />
         </label>
       </div>
 
       {/* Event Stream */}
       {filteredEvents.length === 0 ? (
-        <div className="rounded-lg border border-sky-500/15 bg-[#070D14]/70 px-4 py-8 text-center font-mono text-xs text-slate-400">
-          No events matched the active source filter or search query.
+        <div className="rounded-lg border border-sky-500/15 bg-[#070D14]/70 px-4 py-8 text-center text-xs text-slate-400">
+          No crash events match your current filter or search.
         </div>
       ) : (
         <div className="space-y-2">
@@ -170,9 +170,9 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded border tabular-nums ${LEVEL_BADGE_CLASSES[ev.level]}`}
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${LEVEL_BADGE_CLASSES[ev.level]}`}
                         >
-                          {SOURCE_LABELS[ev.source]} · ID {ev.eventId}
+                          {SOURCE_LABELS[ev.source]} · Event {ev.eventId}
                         </span>
                         {ev.driverHint && (
                           <span className="font-mono text-[11px] text-sky-300 bg-[#070D14] border border-sky-500/25 px-2 py-0.5 rounded">
@@ -189,9 +189,9 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => onJumpToDriver(ev.matchedDriverId!)}
-                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 text-[#38BDF8] font-mono text-[11px] font-semibold transition-colors cursor-pointer"
+                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
                       >
-                        <span>INSPECT DRIVER</span>
+                        <span>View Driver</span>
                         <ArrowUpRight className="w-3 h-3" />
                       </button>
                     )}
@@ -203,21 +203,21 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
 
                 {isExpanded && (
                   <div className="px-4 pb-3.5 pt-2.5 border-t border-sky-500/15 bg-[#070D14]/75 space-y-2">
-                    <div className="flex flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-slate-400">
+                    <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400">
                       <span>
-                        PROVIDER: <strong className="text-slate-200">{ev.provider}</strong>
+                        Source: <strong className="font-mono text-[11px] text-slate-200">{ev.provider}</strong>
                       </span>
                       <span>
-                        LEVEL: <strong className="text-slate-200 uppercase">{ev.level}</strong>
+                        Severity: <strong className="text-slate-200 capitalize">{ev.level}</strong>
                       </span>
                       {ev.deviceId && (
                         <span className="break-all">
-                          DEVICE: <strong className="text-sky-300">{ev.deviceId}</strong>
+                          Device ID: <strong className="font-mono text-[11px] text-sky-300">{ev.deviceId}</strong>
                         </span>
                       )}
                     </div>
                     <pre className="font-mono text-[11px] text-slate-300 bg-[#050A10] border border-sky-500/15 rounded p-3 whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
-                      {ev.rawMessage || 'No raw event log message payload provided.'}
+                      {ev.rawMessage || 'No additional details recorded by Windows.'}
                     </pre>
                   </div>
                 )}

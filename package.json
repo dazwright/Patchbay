@@ -2,7 +2,7 @@
   "name": "patchbay",
   "private": true,
   "version": "1.0.0",
-  "description": "Bare-metal Windows hardware schematic, PCIe bus topology scanner, and driver .inf patch utility",
+  "description": "Easily scan, update, and check the health of your Windows PC drivers",
   "author": "PatchBay",
   "license": "MIT",
   "type": "module",
