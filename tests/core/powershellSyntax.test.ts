@@ -90,37 +90,60 @@ describe('Embedded PowerShell script syntax & safety validation', () => {
     }
   });
 
-  it('passes native Windows PowerShell AST Parser::ParseFile with zero errors for every script', () => {
-    if (process.platform !== 'win32') return;
+  it(
+    'passes native Windows PowerShell AST Parser::ParseFile with zero errors for every script',
+    () => {
+      if (process.platform !== 'win32') return;
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-ps-ast-'));
-    try {
-      const scripts = extractAllPowerShellScripts();
-      for (let i = 0; i < scripts.length; i++) {
-        const { name, script } = scripts[i];
-        const psPath = path.join(tmpDir, `script-${i}.ps1`);
-        fs.writeFileSync(psPath, script, 'utf8');
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-ps-ast-'));
+      try {
+        const scripts = extractAllPowerShellScripts();
+        const fileEntries = scripts.map(({ name, script }, i) => {
+          const psPath = path.join(tmpDir, `script-${i}.ps1`);
+          fs.writeFileSync(psPath, script, 'utf8');
+          return { name, psPath };
+        });
+
+        // Parse every script in a single powershell.exe process to avoid repeated
+        // cold-start overhead on CI runners.
+        const entriesPs = fileEntries
+          .map(
+            ({ name, psPath }) =>
+              `@{ name = '${name.replace(/'/g, "''")}'; path = '${psPath.replace(/'/g, "''")}' }`
+          )
+          .join(', ');
 
         const checker = [
-          `$tokens = $null`,
-          `$errors = $null`,
-          `[void][System.Management.Automation.Language.Parser]::ParseFile('${psPath.replace(/'/g, "''")}', [ref]$tokens, [ref]$errors)`,
-          `if ($errors.Count -gt 0) {`,
-          `  $errors | ForEach-Object { Write-Output "$($_.Extent.StartLineNumber): $($_.Message)" }`,
-          `  exit 1`,
+          `$items = @(${entriesPs})`,
+          `$results = @()`,
+          `foreach ($it in $items) {`,
+          `  $tokens = $null`,
+          `  $errors = $null`,
+          `  [void][System.Management.Automation.Language.Parser]::ParseFile($it.path, [ref]$tokens, [ref]$errors)`,
+          `  $errMsgs = @($errors | ForEach-Object { "$($_.Extent.StartLineNumber): $($_.Message)" })`,
+          `  $results += [PSCustomObject]@{ name = $it.name; errors = $errMsgs }`,
           `}`,
-          `Write-Output 'OK'`,
+          `$results | ConvertTo-Json -Depth 4 -Compress`,
         ].join('\n');
 
         const encoded = Buffer.from(checker, 'utf16le').toString('base64');
         const out = execFileSync('powershell.exe', ['-NoProfile', '-EncodedCommand', encoded], {
           encoding: 'utf8',
           windowsHide: true,
-        }).trim();
-        expect(out, `${name} should parse cleanly in PowerShell`).toBe('OK');
+        })
+          .trim()
+          .replace(/^\uFEFF/, '');
+
+        const parsed = JSON.parse(out);
+        const rows = Array.isArray(parsed) ? parsed : [parsed];
+        expect(rows).toHaveLength(scripts.length);
+        for (const row of rows) {
+          expect(row.errors ?? [], `${row.name} should parse cleanly in PowerShell`).toEqual([]);
+        }
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
       }
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
+    },
+    30_000
+  );
 });
