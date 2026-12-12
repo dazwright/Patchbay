@@ -246,13 +246,13 @@ describe('DiskCleanerView (Section 03 UI)', () => {
       });
     });
 
-    expect(screen.getByText(/Dry-run preview complete/i)).toBeInTheDocument();
+    expect(screen.getByText(/Preview complete/i)).toBeInTheDocument();
 
     // Step 2: Open confirmation modal and confirm live cleanup
     fireEvent.click(screen.getByRole('button', { name: /Clean Selected\.\.\./i }));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText(/Confirm Disk Cleanup/i)).toBeInTheDocument();
-    expect(within(dialog).getByText(/Administrator \(UAC\) prompt/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Windows administrator prompt/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/Active drivers protected/i)).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: /Confirm & Free Up Space/i }));
@@ -291,13 +291,95 @@ describe('DiskCleanerView (Section 03 UI)', () => {
       expect(analyzeFolderUsage).toHaveBeenCalledWith('C:\\', { maxDepth: 2 });
       expect(screen.getByText('Program Files')).toBeInTheDocument();
       expect(screen.getByText('Users')).toBeInTheDocument();
-      expect(screen.getByText(/3 protected\/linked skipped/i)).toBeInTheDocument();
+      expect(screen.getByText(/3 protected or shortcut folders skipped/i)).toBeInTheDocument();
     });
 
     // Drill into Program Files
     fireEvent.click(screen.getByRole('button', { name: /Drill into Program Files/i }));
     await waitFor(() => {
       expect(analyzeFolderUsage).toHaveBeenLastCalledWith('C:\\Program Files', { maxDepth: 2 });
+    });
+  });
+
+  it('displays transparent scanStats and an explicit Partial scan banner when folder analysis hits a safety cap', async () => {
+    const scanDiskUsage = vi.fn().mockResolvedValue({
+      ...richDiskPayload,
+      scanStats: {
+        durationMs: 2400,
+        foldersChecked: 12,
+        filesScanned: 130,
+        skippedEntries: 1,
+      },
+    });
+    const analyzeFolderUsage = vi.fn().mockResolvedValue({
+      ...sampleFolderTree,
+      truncated: true,
+      truncatedReason: 'entry_limit',
+      durationMs: 14500,
+    });
+
+    window.electronAPI = createMockElectronApi({ scanDiskUsage, analyzeFolderUsage });
+    render(<Harness />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/12 targeted folders · 130 items \(2\.4s\)/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Inspect folders on C:/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Partial scan:/i)).toBeInTheDocument();
+      expect(screen.getByText(/1\.5 million file safety limit/i)).toBeInTheDocument();
+      expect(screen.getByText('14.5s')).toBeInTheDocument();
+    });
+  });
+
+  it('offers on-demand Scan Locked Folders (Admin) and inline Scan as Admin actions when folders require elevation', async () => {
+    const lockedPayload: DiskScanPayload = {
+      ...richDiskPayload,
+      hasLockedFolders: true,
+      categories: [
+        ...richDiskPayload.categories,
+        {
+          id: 'windows_temp',
+          title: 'Windows Temporary Files',
+          description: 'System temporary files stored in the Windows Temp folder.',
+          riskTier: 'safe',
+          requiresElevation: true,
+          defaultSelected: true,
+          reclaimableBytes: 0,
+          itemCount: 0,
+          displayPaths: ['C:\\Windows\\Temp'],
+          safetyNote: 'Safe to remove with administrator permission.',
+          warning: 'Administrator permission is needed to inspect C:\\Windows\\Temp.',
+        },
+      ],
+    };
+
+    const unlockedPayload: DiskScanPayload = {
+      ...richDiskPayload,
+      hasLockedFolders: false,
+      adminScanUsed: true,
+    };
+
+    const scanDiskUsage = vi
+      .fn()
+      .mockResolvedValueOnce(lockedPayload)
+      .mockResolvedValueOnce(unlockedPayload);
+
+    window.electronAPI = createMockElectronApi({ scanDiskUsage });
+    render(<Harness />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Scan Locked Folders \(Admin\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Scan as Admin/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Scan Locked Folders \(Admin\)/i }));
+
+    await waitFor(() => {
+      expect(scanDiskUsage).toHaveBeenLastCalledWith({ includeAdminFolders: true });
+      expect(screen.getByText(/Locked system folders inspected/i)).toBeInTheDocument();
     });
   });
 

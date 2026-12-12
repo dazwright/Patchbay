@@ -16,9 +16,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DriverItem } from '../../src/types/driver';
 import type { DriverHealthScanPayload } from '../../src/types/health';
 import {
+  buildHealthActionPlan,
   correlateHealthWithDrivers,
   extractBaseHardwareId,
   getPreviewDriverHealthPayload,
+  groupCrashEvents,
 } from '../../src/services/driverHealthService';
 
 const require = createRequire(import.meta.url);
@@ -238,6 +240,55 @@ describe('electron/driverHealth.cjs pure diagnostic helpers', () => {
     expect(events[5].driverHint).toBe('amdkmdag');
   });
 
+  it('ignores normal Kernel-PnP lifecycle events (410/441/442) and non-driver Windows services', () => {
+    const events = driverHealth.parseCrashEvents([
+      {
+        RecordId: 201,
+        ProviderName: 'Microsoft-Windows-Kernel-PnP',
+        Id: 410,
+        Level: 4,
+        TimeCreated: '2026-12-12T10:00:00.000Z',
+        Message: 'Device USB\\VID_046D&PID_C52B\\6&123456&0&1 was started.',
+      },
+      {
+        RecordId: 202,
+        ProviderName: 'Microsoft-Windows-Kernel-PnP',
+        Id: 442,
+        Level: 3,
+        TimeCreated: '2026-12-12T09:00:00.000Z',
+        Message: 'Device PCI\\VEN_8086&DEV_15F3 was not migrated due to partial or ambiguous match.',
+      },
+      {
+        RecordId: 203,
+        ProviderName: 'Service Control Manager',
+        Id: 7031,
+        Level: 2,
+        TimeCreated: '2026-12-12T08:00:00.000Z',
+        Message: 'The Bluetooth User Support Service_1a2b3c service terminated unexpectedly.',
+      },
+      {
+        RecordId: 204,
+        ProviderName: 'Service Control Manager',
+        Id: 7000,
+        Level: 2,
+        TimeCreated: '2026-12-12T07:00:00.000Z',
+        Message: 'The Network List Service failed to start due to timeout.',
+      },
+      {
+        RecordId: 205,
+        ProviderName: 'Microsoft-Windows-Kernel-PnP',
+        Id: 411,
+        Level: 2,
+        TimeCreated: '2026-12-12T06:00:00.000Z',
+        Message: 'Device PCI\\VEN_10DE&DEV_2704\\4&1A2B had a problem starting.\nDriver Name: oem42.inf',
+      },
+    ]);
+
+    expect(events).toHaveLength(1);
+    expect(events[0].eventId).toBe(411);
+    expect(events[0].driverHint).toBe('oem42.inf');
+  });
+
   it('inventories recent .dmp minidumps read-only and degrades cleanly when folder is missing', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-dmp-'));
     try {
@@ -449,11 +500,49 @@ describe('electron/driverHealth.cjs pure diagnostic helpers', () => {
           infByDeviceId: {},
           crashEvents: [],
           warnings: ['Access denied reading Kernel-PnP/Configuration Event Log (non-elevated scan).'],
+          checksSucceeded: 3,
         }),
       });
       expect(partialPayload.status).toBe('partial');
       expect(partialPayload.warnings).toHaveLength(1);
       expect(partialPayload.summary.stabilityScore).toBe(100);
+
+      // When every PowerShell check fails AND minidump access fails, report 'unavailable' honestly.
+      const blockedPayload = await driverHealth.scanDriverHealth({
+        platform: 'win32',
+        lookbackDays: 30,
+        // Passing a file path instead of a directory triggers a non-ENOENT minidump warning.
+        minidumpDir: path.join(tmpDir, 'not-a-dir-file'),
+        execPowerShell: async () => ({
+          faultingDevices: [],
+          infByDeviceId: {},
+          crashEvents: [],
+          warnings: [
+            "Couldn't check hardware errors: Access denied",
+            "Couldn't read the System log without administrator access.",
+          ],
+          checksSucceeded: 0,
+        }),
+      });
+      // When minidumpDir doesn't exist (ENOENT), minidumpResult has no warning, so create a file there to simulate unreadable dir.
+      expect(blockedPayload.status).toBe('partial');
+
+      const dummyFile = path.join(tmpDir, 'minidump-blocker-file');
+      fs.writeFileSync(dummyFile, 'x', 'utf8');
+      const allBlockedPayload = await driverHealth.scanDriverHealth({
+        platform: 'win32',
+        lookbackDays: 30,
+        minidumpDir: dummyFile,
+        execPowerShell: async () => ({
+          faultingDevices: [],
+          infByDeviceId: {},
+          crashEvents: [],
+          warnings: ["Couldn't check hardware errors: Access denied"],
+          checksSucceeded: 0,
+        }),
+      });
+      expect(allBlockedPayload.status).toBe('unavailable');
+      expect(allBlockedPayload.error).toMatch(/blocked access/i);
 
       const linuxPayload = await driverHealth.scanDriverHealth({ platform: 'linux' });
       expect(linuxPayload.status).toBe('unavailable');
@@ -592,5 +681,91 @@ describe('src/services/driverHealthService.ts cross-linking & preview', () => {
     expect(preview.status).toBe('preview');
     expect(preview.faultingDevices[0].matchedDriverId).toBe('drv-net-1');
     expect(preview.crashEvents[0].matchedDriverId).toBe('drv-gpu-1');
+  });
+
+  it('groups repeating crash events by culprit and builds a prioritized plain-English action plan', () => {
+    const repeatedPayload: DriverHealthScanPayload = {
+      scannedAt: '2026-12-12T12:00:00.000Z',
+      lookbackDays: 30,
+      status: 'ok',
+      warnings: [],
+      summary: {
+        stabilityScore: 76,
+        status: 'degraded',
+        faultingDeviceCount: 0,
+        crashEventCount: 4,
+        tdrResetCount: 3,
+        minidumpCount: 0,
+        scoreDeductions: [],
+      },
+      faultingDevices: [],
+      crashEvents: [
+        {
+          id: 'tdr-1',
+          timestamp: '2026-12-12T10:00:00.000Z',
+          source: 'display_tdr',
+          provider: 'Display',
+          eventId: 4101,
+          level: 'warning',
+          driverHint: 'nvlddmkm.sys',
+          matchedDriverId: 'drv-gpu-1',
+          summary: 'Graphics driver nvlddmkm.sys froze briefly and recovered.',
+          rawMessage: 'Display driver nvlddmkm stopped responding.',
+        },
+        {
+          id: 'tdr-2',
+          timestamp: '2026-12-11T10:00:00.000Z',
+          source: 'display_tdr',
+          provider: 'Display',
+          eventId: 4101,
+          level: 'warning',
+          driverHint: 'nvlddmkm.sys',
+          matchedDriverId: 'drv-gpu-1',
+          summary: 'Graphics driver nvlddmkm.sys froze briefly and recovered.',
+          rawMessage: 'Display driver nvlddmkm stopped responding.',
+        },
+        {
+          id: 'tdr-3',
+          timestamp: '2026-12-10T10:00:00.000Z',
+          source: 'display_tdr',
+          provider: 'Display',
+          eventId: 4101,
+          level: 'warning',
+          driverHint: 'nvlddmkm.sys',
+          matchedDriverId: 'drv-gpu-1',
+          summary: 'Graphics driver nvlddmkm.sys froze briefly and recovered.',
+          rawMessage: 'Display driver nvlddmkm stopped responding.',
+        },
+        {
+          id: 'pnp-1',
+          timestamp: '2026-12-09T10:00:00.000Z',
+          source: 'kernel_pnp',
+          provider: 'Microsoft-Windows-Kernel-PnP',
+          eventId: 219,
+          level: 'warning',
+          driverHint: 'WudfRd',
+          summary: 'Windows had trouble starting a driver (WudfRd).',
+          rawMessage: 'The driver \\Driver\\WudfRd failed to load.',
+        },
+      ],
+      minidumps: [],
+    };
+
+    const groups = groupCrashEvents(repeatedPayload.crashEvents);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].culpritLabel).toBe('nvlddmkm.sys');
+    expect(groups[0].count).toBe(3);
+
+    const actions = buildHealthActionPlan(repeatedPayload, sampleDrivers);
+    expect(actions).toHaveLength(2);
+    // 3× Display TDR is critical priority and detects available update for drv-gpu-1
+    expect(actions[0].priority).toBe('critical');
+    expect(actions[0].occurrences).toBe(3);
+    expect(actions[0].matchedDriverId).toBe('drv-gpu-1');
+    expect(actions[0].hasAvailableUpdate).toBe(true);
+    expect(actions[0].steps.length).toBeGreaterThanOrEqual(2);
+    // Single WudfRd 219 load warning is low-impact monitor
+    expect(actions[1].priority).toBe('monitor');
+    expect(actions[1].whatItMeans).toContain('harmless');
   });
 });

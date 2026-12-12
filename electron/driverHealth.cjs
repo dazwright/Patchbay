@@ -299,9 +299,13 @@ const RE_EMBEDDED_DEVICE_ID =
 /** Generic OS binaries skipped when a more specific third-party `.sys` is present. */
 const GENERIC_OS_BINARIES = new Set(['ntoskrnl.exe', 'ntkrnlmp.exe', 'hal.dll', 'win32k.sys', 'win32kbase.sys']);
 
-/** Keyword heuristic used to filter noisy Service Control Manager events to driver/device failures. */
+/**
+ * Keyword heuristic used to filter Service Control Manager events (7000/7001/7023/7024/7031/7034)
+ * strictly to genuine driver/kernel service failures rather than ordinary Windows user-space
+ * services (such as Network List Service or Bluetooth User Support Service).
+ */
 const RE_SCM_DRIVER_RELEVANT =
-  /\bdriver\b|\.sys\b|\bkernel\b|\bpnp\b|\bwudf\b|\bdisplay\b|\bgpu\b|\baudio\b|\bnetwork\b|\bbluetooth\b|\bstorage\b|\bpcie?\b|\busb\b|\bnvlddmkm\b|\bamdkmdag\b|\bigdkmd\b|\brealtek\b|\bintel\b/i;
+  /\bdriver\b|\.sys\b|\bkernel\b|\bpnp\b|\bwudf\b|\bnvlddmkm\b|\bamdkmdag\b|\bigdkmd\b|\bdirectx\b|\bgraphics driver\b|\baudio driver\b|\bnetwork driver\b/i;
 
 /**
  * Extracts a likely kernel/user-mode driver binary, `.inf`, or service name
@@ -484,7 +488,9 @@ function classifyCrashEvent(rawEvent) {
   }
 
   // Kernel-PnP Driver Load / Device Start Failures
-  if (providerLower === 'microsoft-windows-kernel-pnp' && [219, 410, 411, 441, 442].includes(eventId)) {
+  // Note: Event 410 ("Device was started") and 441/442 ("Device migrated / not migrated")
+  // are informational lifecycle logs, NOT crashes — only 219 and 411 represent load/start failures.
+  if (providerLower === 'microsoft-windows-kernel-pnp' && [219, 411].includes(eventId)) {
     const driver = extractDriverHint(message, provider, eventId);
     const level = eventId === 411 ? 'error' : baseLevel === 'info' ? 'warning' : baseLevel;
     return {
@@ -875,12 +881,14 @@ $ProgressPreference = 'SilentlyContinue'
 $since = (Get-Date).AddDays(-${days})
 $warnings = @()
 $events = @()
+$checksSucceeded = 0
 
 $faulting = @()
 $infByDeviceId = @{}
 try {
   $faulting = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "ConfigManagerErrorCode <> 0" -ErrorAction Stop |
     Select-Object PNPDeviceID, Name, Caption, Description, PNPClass, Manufacturer, Service, Status, ConfigManagerErrorCode)
+  $checksSucceeded++
 
   if ($faulting.Count -gt 0) {
     $signed = @(Get-CimInstance -ClassName Win32_PnPSignedDriver -ErrorAction SilentlyContinue |
@@ -943,7 +951,7 @@ $queries = @(
     filter = @{
       LogName = 'Microsoft-Windows-Kernel-PnP/Configuration'
       StartTime = $since
-      Id = @(410, 411, 441, 442)
+      Id = @(411)
     }
   },
   @{
@@ -964,6 +972,8 @@ foreach ($q in $queries) {
   }
   if ($res.warning) {
     $warnings += $res.warning
+  } else {
+    $checksSucceeded++
   }
 }
 
@@ -972,6 +982,7 @@ $payload = [PSCustomObject]@{
   infByDeviceId = $infByDeviceId
   crashEvents = @($events)
   warnings = @($warnings)
+  checksSucceeded = $checksSucceeded
 }
 $payload | ConvertTo-Json -Depth 5 -Compress
 `;
@@ -1070,15 +1081,28 @@ async function scanDriverHealth(opts = {}) {
     minidumps: minidumpResult.minidumps,
   });
 
+  // If every PowerShell check failed AND minidumps couldn't be inspected, don't
+  // pretend the host passed a healthy scan — report 'unavailable' honestly.
+  const allChecksBlocked =
+    typeof rawPs?.checksSucceeded === 'number' &&
+    rawPs.checksSucceeded === 0 &&
+    Boolean(minidumpResult.accessDenied || minidumpResult.warning);
+
   return {
     scannedAt,
     lookbackDays,
-    status: warnings.length > 0 ? 'partial' : 'ok',
+    status: allChecksBlocked ? 'unavailable' : warnings.length > 0 ? 'partial' : 'ok',
     warnings,
     summary,
     faultingDevices,
     crashEvents,
     minidumps: minidumpResult.minidumps,
+    ...(allChecksBlocked
+      ? {
+          error:
+            "Windows blocked access to hardware error and crash logs. Run PatchBay as Administrator to view your PC Health score.",
+        }
+      : {}),
   };
 }
 

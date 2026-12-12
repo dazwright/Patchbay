@@ -59,13 +59,23 @@ function formatScanTime(iso?: string): string {
 
 export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload, isScanning }) => {
   const summary = payload?.summary;
+  const isUnavailable = payload?.status === 'unavailable';
   const severity: HealthSeverity = summary?.status ?? 'healthy';
   const score = summary?.stabilityScore ?? 100;
-  const style = SEVERITY_STYLES[severity];
+  const style = isUnavailable
+    ? {
+        stroke: '#64748B',
+        badge: 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-[#FBBF24]',
+        label: 'Scan Unavailable',
+        text: 'text-slate-300',
+      }
+    : SEVERITY_STYLES[severity];
 
   const radius = 40;
   const circumference = 2 * Math.PI * radius;
-  const strokeOffset = circumference * (1 - Math.max(0, Math.min(100, score)) / 100);
+  const strokeOffset = isUnavailable
+    ? circumference
+    : circumference * (1 - Math.max(0, Math.min(100, score)) / 100);
 
   return (
     <section
@@ -79,7 +89,7 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
             viewBox="0 0 100 100"
             className="w-full h-full -rotate-90"
             role="img"
-            aria-label={`PC health score ${score} out of 100`}
+            aria-label={isUnavailable ? 'PC health score unavailable' : `PC health score ${score} out of 100`}
           >
             <circle
               cx="50"
@@ -104,7 +114,7 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
           </svg>
           <div className="absolute inset-0 flex flex-col items-center justify-center font-mono">
             <span className={`text-2xl font-bold tabular-nums leading-none ${style.text}`}>
-              {isScanning && !payload ? '—' : score}
+              {(isScanning && !payload) || isUnavailable ? '—' : score}
             </span>
             <span className="text-[10px] text-slate-400 mt-0.5">/100</span>
           </div>
@@ -217,7 +227,14 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
           <span className="font-mono text-[11px] text-slate-500 tabular-nums">Out of 100</span>
         </div>
 
-        {!summary || summary.scoreDeductions.length === 0 ? (
+        {isUnavailable ? (
+          <div className="flex-1 flex items-center gap-2.5 rounded border border-[#FBBF24]/30 bg-[#FBBF24]/8 px-3 py-3 text-xs text-amber-100">
+            <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0" />
+            <span>
+              Health checks couldn&apos;t run because Windows blocked access to system logs.
+            </span>
+          </div>
+        ) : !summary || summary.scoreDeductions.length === 0 ? (
           <div className="flex-1 flex items-center gap-2.5 rounded border border-[#34D399]/25 bg-[#34D399]/5 px-3 py-3 text-xs text-[#34D399]">
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>

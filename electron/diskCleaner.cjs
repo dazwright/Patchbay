@@ -90,7 +90,7 @@ const CATEGORY_DEFINITIONS = {
   sdio_cache: {
     id: 'sdio_cache',
     title: 'Downloaded Driver Packs',
-    description: 'Offline driver pack archives saved by the Extra Driver Library.',
+    description: 'Downloaded driver installer packs saved by the Extra Driver Library.',
     riskTier: 'safe',
     requiresElevation: false,
     defaultSelected: false,
@@ -108,18 +108,18 @@ const CATEGORY_DEFINITIONS = {
   },
   crash_dumps_wer: {
     id: 'crash_dumps_wer',
-    title: 'Crash Reports & Error Dumps',
-    description: 'Old Windows Error Reporting logs and crash dump files.',
+    title: 'Crash & Error Reports',
+    description: 'Old Windows error logs and Blue Screen crash files.',
     riskTier: 'safe',
     requiresElevation: true,
     defaultSelected: false,
     safetyNote:
-      'Safe to remove. Clearing system crash dumps will also clear older crash files shown in PC Health.',
+      'Safe to remove. Clearing these will also remove older crash reports shown in PC Health.',
   },
   windows_update_cache: {
     id: 'windows_update_cache',
     title: 'Windows Update Download Cache',
-    description: 'Cached Windows Update installer files stored in SoftwareDistribution.',
+    description: 'Old Windows Update installer files that Windows downloaded earlier.',
     riskTier: 'elevated',
     requiresElevation: true,
     defaultSelected: false,
@@ -128,13 +128,13 @@ const CATEGORY_DEFINITIONS = {
   },
   gpu_shader_cache: {
     id: 'gpu_shader_cache',
-    title: 'Graphics Shader Cache',
-    description: 'Cached graphics shaders saved by DirectX, NVIDIA, AMD, and Intel drivers.',
+    title: 'Graphics & Game Cache',
+    description: 'Temporary graphics files saved by your video card and games to speed up loading.',
     riskTier: 'safe',
     requiresElevation: false,
     defaultSelected: false,
     safetyNote:
-      'Safe to remove. Games and graphics apps rebuild shaders automatically the next time they run.',
+      'Safe to remove. Games and apps rebuild these files automatically the next time you open them.',
   },
 };
 
@@ -143,12 +143,15 @@ const RE_VALID_SDIO_PACK_NAME = /^[A-Za-z0-9._\-\s()]+\.7z$/i;
 const RE_DRIVE_ROOT = /^[a-zA-Z]:\\?$/;
 const RE_UNC_PATH = /^\\\\/;
 
-const DEFAULT_MAX_SCAN_ENTRIES = 150000;
+const DEFAULT_MAX_SCAN_ENTRIES = 250000;
+const DEFAULT_MAX_ANALYZE_ENTRIES = 1500000;
 const DEFAULT_MAX_ANALYZE_DEPTH = 2;
 const MIN_ANALYZE_DEPTH = 1;
 const MAX_ANALYZE_DEPTH = 4;
 const MAX_ANALYZE_CHILDREN = 40;
-const DEFAULT_MAX_ANALYZE_MS = 10000;
+const DEFAULT_MAX_ANALYZE_MS = 45000;
+const ANALYZE_STAT_BATCH_SIZE = 32;
+const ANALYZE_PROGRESS_INTERVAL_MS = 300;
 
 // ---------------------------------------------------------------------------
 // Path Normalization & Multi-Layer Safety Guardrails
@@ -357,6 +360,34 @@ function resolveSafeCleanupRoot(rawDir, env = process.env) {
   }
 
   return { ok: true, canonicalPath };
+}
+
+/**
+ * Converts internal {@link resolveSafeCleanupRoot} rejection codes into
+ * plain-English explanations for user-facing warnings.
+ *
+ * @param {string | undefined} reason
+ * @returns {string}
+ */
+function describeSafetySkipReason(reason) {
+  switch (reason) {
+    case 'unsafe_syntax':
+    case 'not_absolute':
+      return 'invalid folder path';
+    case 'symlink_rejected':
+    case 'reparse_mismatch':
+      return 'shortcut folder';
+    case 'not_directory':
+      return 'not a folder';
+    case 'protected_path':
+      return 'protected system folder';
+    case 'access_denied':
+      return 'administrator permission required';
+    case 'realpath_failed':
+    case 'unreadable':
+    default:
+      return 'unreadable folder';
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -632,7 +663,7 @@ function measureDirectorySafe(rawDir, opts = {}) {
       skippedCount: 1,
       accessDenied: false,
       items: [],
-      warning: `Skipped ${rawDir} for safety (${check.reason}).`,
+      warning: `Skipped ${rawDir} for safety (${describeSafetySkipReason(check.reason)}).`,
     };
   }
 
@@ -702,6 +733,13 @@ function measureDirectorySafe(rawDir, opts = {}) {
     }
   }
 
+  const truncated = visited >= maxEntries && stack.length > 0;
+  const warning = accessDenied
+    ? `Administrator permission is needed to inspect ${rawDir}.`
+    : truncated
+      ? `Stopped counting ${rawDir} after ${maxEntries.toLocaleString()} entries; actual size may be larger.`
+      : null;
+
   return {
     exists: true,
     canonicalPath: root,
@@ -709,8 +747,9 @@ function measureDirectorySafe(rawDir, opts = {}) {
     itemCount,
     skippedCount,
     accessDenied,
+    truncated,
     items,
-    warning: accessDenied ? `Administrator permission is needed to inspect ${rawDir}.` : null,
+    warning,
   };
 }
 
@@ -755,7 +794,7 @@ function cleanDirectorySafe(rawDir, opts = {}) {
       bytesFreed: 0,
       itemsRemoved: 0,
       skippedLocked: 0,
-      warning: `Skipped ${rawDir} for safety (${check.reason}).`,
+      warning: `Skipped ${rawDir} for safety (${describeSafetySkipReason(check.reason)}).`,
     };
   }
 
@@ -867,10 +906,25 @@ function clampAnalyzeDepth(rawDepth) {
   return Math.max(MIN_ANALYZE_DEPTH, Math.min(MAX_ANALYZE_DEPTH, Math.round(rawDepth)));
 }
 
+function formatCompactBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  if (idx === 0) return `${Math.round(val)} B`;
+  const decimals = val >= 100 ? 0 : val >= 10 ? 1 : 2;
+  return `${val.toFixed(decimals)} ${units[idx]}`;
+}
+
 /**
  * Recursively analyzes disk usage for a local directory strictly read-only.
  * Never follows symlinks or NTFS junctions, rejects `..`/UNC paths, and
- * enforces depth, entry, and duration limits so scanning large drives stays responsive.
+ * enforces depth, entry, and duration limits — explicitly setting `truncated`
+ * and `truncatedReason` if a limit is reached so results are never silently partial.
  *
  * @param {unknown} rawRootPath
  * @param {{ maxDepth?: number, maxEntries?: number, maxDurationMs?: number, maxChildren?: number }} [opts]
@@ -885,7 +939,7 @@ function analyzeFolderUsage(rawRootPath, opts = {}) {
   const maxEntries =
     typeof opts.maxEntries === 'number' && opts.maxEntries > 0
       ? opts.maxEntries
-      : DEFAULT_MAX_SCAN_ENTRIES;
+      : DEFAULT_MAX_ANALYZE_ENTRIES;
   const maxDurationMs =
     typeof opts.maxDurationMs === 'number' && opts.maxDurationMs > 0
       ? opts.maxDurationMs
@@ -912,8 +966,22 @@ function analyzeFolderUsage(rawRootPath, opts = {}) {
     return null;
   }
 
-  const deadline = Date.now() + maxDurationMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + maxDurationMs;
   let visited = 0;
+  let truncatedReason = null;
+
+  function checkLimit() {
+    if (visited >= maxEntries) {
+      truncatedReason = truncatedReason || 'entry_limit';
+      return true;
+    }
+    if (Date.now() > deadline) {
+      truncatedReason = truncatedReason || 'time_limit';
+      return true;
+    }
+    return false;
+  }
 
   /**
    * Computes cumulative size/file/skip totals for a directory beyond `maxDepth`
@@ -925,7 +993,7 @@ function analyzeFolderUsage(rawRootPath, opts = {}) {
     let skippedCount = 0;
     const stack = [startDir];
 
-    while (stack.length > 0 && visited < maxEntries && Date.now() <= deadline) {
+    while (stack.length > 0 && !checkLimit()) {
       const current = stack.pop();
       let entries;
       try {
@@ -936,7 +1004,7 @@ function analyzeFolderUsage(rawRootPath, opts = {}) {
       }
 
       for (const entry of entries) {
-        if (visited >= maxEntries || Date.now() > deadline) break;
+        if (checkLimit()) break;
         visited++;
 
         const full = path.join(current, entry.name);
@@ -984,7 +1052,7 @@ function analyzeFolderUsage(rawRootPath, opts = {}) {
     }
 
     for (const entry of entries) {
-      if (visited >= maxEntries || Date.now() > deadline) {
+      if (checkLimit()) {
         skippedCount++;
         break;
       }
@@ -1039,7 +1107,242 @@ function analyzeFolderUsage(rawRootPath, opts = {}) {
     return node;
   }
 
-  return buildNode(canonicalRoot, 0);
+  const rootNode = buildNode(canonicalRoot, 0);
+  rootNode.durationMs = Math.max(0, Date.now() - startedAt);
+  if (truncatedReason) {
+    rootNode.truncated = true;
+    rootNode.truncatedReason = truncatedReason;
+  }
+  return rootNode;
+}
+
+/**
+ * Non-blocking asynchronous folder usage analyzer used by Electron IPC so
+ * scanning large drives (up to 1.5M entries / 45s) keeps the UI responsive,
+ * emits periodic live progress updates, and reports any cap hit transparently.
+ *
+ * @param {unknown} rawRootPath
+ * @param {{
+ *   maxDepth?: number,
+ *   maxEntries?: number,
+ *   maxDurationMs?: number,
+ *   maxChildren?: number,
+ *   onProgress?: (event: object) => void
+ * }} [opts]
+ * @returns {Promise<object | null>}
+ */
+async function analyzeFolderUsageAsync(rawRootPath, opts = {}) {
+  if (hasUnsafePathSyntax(rawRootPath)) return null;
+  const trimmed = rawRootPath.trim();
+  if (!path.isAbsolute(trimmed)) return null;
+
+  const maxDepth = clampAnalyzeDepth(opts.maxDepth);
+  const maxEntries =
+    typeof opts.maxEntries === 'number' && opts.maxEntries > 0
+      ? opts.maxEntries
+      : DEFAULT_MAX_ANALYZE_ENTRIES;
+  const maxDurationMs =
+    typeof opts.maxDurationMs === 'number' && opts.maxDurationMs > 0
+      ? opts.maxDurationMs
+      : DEFAULT_MAX_ANALYZE_MS;
+  const maxChildren =
+    typeof opts.maxChildren === 'number' && opts.maxChildren > 0
+      ? opts.maxChildren
+      : MAX_ANALYZE_CHILDREN;
+  const emit = typeof opts.onProgress === 'function' ? opts.onProgress : () => {};
+
+  let rootStat;
+  try {
+    rootStat = await fs.promises.lstat(trimmed);
+  } catch {
+    return null;
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return null;
+  }
+
+  let canonicalRoot;
+  try {
+    canonicalRoot = await fs.promises.realpath(trimmed);
+  } catch {
+    return null;
+  }
+
+  const startedAt = Date.now();
+  const deadline = startedAt + maxDurationMs;
+  let visited = 0;
+  let totalFilesSeen = 0;
+  let totalBytesSeen = 0;
+  let lastProgressAt = 0;
+  let truncatedReason = null;
+
+  function checkLimit() {
+    if (visited >= maxEntries) {
+      truncatedReason = truncatedReason || 'entry_limit';
+      return true;
+    }
+    if (Date.now() > deadline) {
+      truncatedReason = truncatedReason || 'time_limit';
+      return true;
+    }
+    return false;
+  }
+
+  function maybeEmitProgress(currentDir) {
+    const now = Date.now();
+    if (now - lastProgressAt >= ANALYZE_PROGRESS_INTERVAL_MS) {
+      lastProgressAt = now;
+      emit({
+        type: 'log',
+        message: `Scanning ${currentDir} (${totalFilesSeen.toLocaleString()} files · ${formatCompactBytes(totalBytesSeen)})...`,
+      });
+    }
+  }
+
+  async function statBatch(dirPath, names) {
+    const results = [];
+    for (let i = 0; i < names.length; i += ANALYZE_STAT_BATCH_SIZE) {
+      if (checkLimit()) break;
+      const chunk = names.slice(i, i + ANALYZE_STAT_BATCH_SIZE);
+      const settled = await Promise.all(
+        chunk.map(async (name) => {
+          const full = path.join(dirPath, name);
+          try {
+            const st = await fs.promises.lstat(full);
+            return { name, full, st };
+          } catch {
+            return { name, full, st: null };
+          }
+        })
+      );
+      for (const item of settled) {
+        visited++;
+        results.push(item);
+        if (checkLimit()) break;
+      }
+    }
+    return results;
+  }
+
+  async function sumSubtreeAsync(startDir) {
+    let sizeBytes = 0;
+    let fileCount = 0;
+    let skippedCount = 0;
+    const stack = [startDir];
+
+    while (stack.length > 0 && !checkLimit()) {
+      const current = stack.pop();
+      maybeEmitProgress(current);
+
+      let names;
+      try {
+        names = await fs.promises.readdir(current);
+      } catch {
+        skippedCount++;
+        continue;
+      }
+
+      const items = await statBatch(current, names);
+      for (const { full, st } of items) {
+        if (!st || st.isSymbolicLink()) {
+          skippedCount++;
+          continue;
+        }
+        if (st.isDirectory()) {
+          stack.push(full);
+        } else if (st.isFile()) {
+          sizeBytes += st.size;
+          fileCount++;
+          totalBytesSeen += st.size;
+          totalFilesSeen++;
+        }
+      }
+    }
+
+    return { sizeBytes, fileCount, skippedCount };
+  }
+
+  async function buildNodeAsync(dirPath, depth) {
+    const displayName = path.basename(dirPath) || dirPath;
+    let sizeBytes = 0;
+    let fileCount = 0;
+    let skippedCount = 0;
+    const children = [];
+
+    maybeEmitProgress(dirPath);
+
+    let names;
+    try {
+      names = await fs.promises.readdir(dirPath);
+    } catch {
+      return {
+        name: displayName,
+        path: dirPath,
+        sizeBytes: 0,
+        fileCount: 0,
+        skippedCount: 1,
+      };
+    }
+
+    const items = await statBatch(dirPath, names);
+    for (const { full, st } of items) {
+      if (!st || st.isSymbolicLink()) {
+        skippedCount++;
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (checkLimit()) {
+          skippedCount++;
+          break;
+        }
+        if (depth < maxDepth) {
+          const childNode = await buildNodeAsync(full, depth + 1);
+          sizeBytes += childNode.sizeBytes;
+          fileCount += childNode.fileCount;
+          skippedCount += childNode.skippedCount;
+          children.push(childNode);
+        } else {
+          const totals = await sumSubtreeAsync(full);
+          sizeBytes += totals.sizeBytes;
+          fileCount += totals.fileCount;
+          skippedCount += totals.skippedCount;
+        }
+      } else if (st.isFile()) {
+        sizeBytes += st.size;
+        fileCount++;
+        totalBytesSeen += st.size;
+        totalFilesSeen++;
+      }
+    }
+
+    const node = {
+      name: displayName,
+      path: dirPath,
+      sizeBytes,
+      fileCount,
+      skippedCount,
+    };
+
+    if (children.length > 0) {
+      children.sort((a, b) => b.sizeBytes - a.sizeBytes || a.name.localeCompare(b.name));
+      node.children = children.slice(0, maxChildren);
+    }
+
+    return node;
+  }
+
+  emit({ type: 'log', message: `Starting folder scan of ${canonicalRoot}...` });
+  const rootNode = await buildNodeAsync(canonicalRoot, 0);
+  rootNode.durationMs = Math.max(0, Date.now() - startedAt);
+  if (truncatedReason) {
+    rootNode.truncated = true;
+    rootNode.truncatedReason = truncatedReason;
+  }
+  emit({
+    type: 'complete',
+    message: `Scanned ${rootNode.fileCount.toLocaleString()} files (${formatCompactBytes(rootNode.sizeBytes)}) in ${(rootNode.durationMs / 1000).toFixed(1)}s.`,
+  });
+  return rootNode;
 }
 
 // ---------------------------------------------------------------------------
@@ -1408,20 +1711,38 @@ if ($activeInfs.Count -gt 0) {
       $pub = $m.Groups[1].Value.ToLowerInvariant()
       if ($activeInfs -contains $pub) { continue }
       $regKey = "HKLM:\\SYSTEM\\DriverDatabase\\DriverInfFiles\\$pub"
-      if (Test-Path $regKey) {
-        $props = Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue
-        $folders = $props.'(default)'
-        if ($folders) {
-          $folderName = if ($folders -is [array]) { [string]$folders[0] } else { [string]$folders }
-          $folderName = $folderName.Trim()
-          if ($folderName -and $folderName -notmatch '[\\\\/]' -and $folderName -ne '..') {
-            $pkgDir = Join-Path $repoRoot $folderName
-            if (Test-Path $pkgDir) {
-              $sum = (Get-ChildItem -Path $pkgDir -File -Recurse -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-              if ($null -ne $sum) {
-                $repoSizes[$pub] = [int64]$sum
+      if (Test-Path -LiteralPath $regKey) {
+        $keyObj = Get-Item -LiteralPath $regKey -ErrorAction SilentlyContinue
+        if ($keyObj) {
+          $candidateFolders = @()
+          foreach ($valName in @('', 'Active')) {
+            $rawVal = $keyObj.GetValue($valName)
+            if ($rawVal) {
+              if ($rawVal -is [array]) {
+                $candidateFolders += $rawVal
+              } else {
+                $candidateFolders += [string]$rawVal
               }
             }
+          }
+          $seenFolders = @{}
+          $pkgTotal = [int64]0
+          foreach ($rawFolder in $candidateFolders) {
+            $folderName = ([string]$rawFolder).Trim()
+            if (-not $folderName -or $folderName -match '[\\\\/]' -or $folderName -eq '..') { continue }
+            $folderKey = $folderName.ToLowerInvariant()
+            if ($seenFolders.ContainsKey($folderKey)) { continue }
+            $seenFolders[$folderKey] = $true
+            $pkgDir = Join-Path $repoRoot $folderName
+            if (Test-Path -LiteralPath $pkgDir) {
+              $sum = (Get-ChildItem -LiteralPath $pkgDir -File -Recurse -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+              if ($null -ne $sum) {
+                $pkgTotal += [int64]$sum
+              }
+            }
+          }
+          if ($pkgTotal -gt 0) {
+            $repoSizes[$pub] = $pkgTotal
           }
         }
       }
@@ -1431,7 +1752,7 @@ if ($activeInfs.Count -gt 0) {
   }
 }
 
-# 4. Recycle Bin summary (read-only)
+# 4. Recycle Bin summary (read-only; accurately measures both deleted files and deleted folders)
 $rbBytes = [int64]0
 $rbCount = [int]0
 $rbWarning = $null
@@ -1442,7 +1763,42 @@ try {
     $items = $rb.Items()
     $rbCount = [int]$items.Count
     foreach ($it in $items) {
-      $rbBytes += [int64]$it.Size
+      $itSize = [int64]0
+      if ($it.IsFolder) {
+        $folderPath = [string]$it.Path
+        if ($folderPath -and (Test-Path -LiteralPath $folderPath)) {
+          $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
+          $rootDirInfo = Get-Item -LiteralPath $folderPath -Force -ErrorAction SilentlyContinue
+          if ($rootDirInfo -and $rootDirInfo.PSIsContainer -and (($rootDirInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            $stack.Push($rootDirInfo)
+            while ($stack.Count -gt 0) {
+              $curDir = $stack.Pop()
+              $entries = @()
+              try { $entries = $curDir.GetFileSystemInfos() } catch { continue }
+              foreach ($entry in $entries) {
+                if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                if ($entry.PSIsContainer) {
+                  $stack.Push($entry)
+                } else {
+                  $itSize += [int64]$entry.Length
+                }
+              }
+            }
+          }
+        }
+      } else {
+        $itSize = [int64]$it.Size
+        if ($itSize -le 0) {
+          $filePath = [string]$it.Path
+          if ($filePath -and (Test-Path -LiteralPath $filePath)) {
+            $fi = Get-Item -LiteralPath $filePath -Force -ErrorAction SilentlyContinue
+            if ($fi -and -not $fi.PSIsContainer) {
+              $itSize = [int64]$fi.Length
+            }
+          }
+        }
+      }
+      $rbBytes += $itSize
     }
   }
 } catch {
@@ -1681,7 +2037,7 @@ if ($staleItems.Count -gt 0) {
       $logs += "Removed old driver package $inf."
     } else {
       $drvSkipped++
-      $logs += "Kept $inf (Windows reported it could not be removed safely: exit $code)."
+      $logs += "Kept $inf (still needed or protected by Windows)."
     }
   }
 
@@ -1705,6 +2061,114 @@ $resultObj = [PSCustomObject]@{
   logs = @($logs)
 }
 $json = $resultObj | ConvertTo-Json -Depth 6 -Compress
+[System.IO.File]::WriteAllText('${safeResultPath}', $json, $utf8NoBom)
+exit 0
+`;
+}
+
+/**
+ * Builds a strictly READ-ONLY UAC-elevated PowerShell script that measures the
+ * total bytes and file counts inside allowlisted system folders that returned
+ * access denied during a standard scan (such as `C:\Windows\Temp` or
+ * `C:\Windows\Minidump`).
+ *
+ * Security invariants:
+ *   - Strictly read-only (never deletes, modifies, or stops services)
+ *   - Filters every target through `hasUnsafePathSyntax` and `isProtectedPath`
+ *   - Skips any NTFS `ReparsePoint` symlinks or junctions
+ *
+ * @param {{
+ *   resultJsonPath: string,
+ *   dirs: string[],
+ *   env?: NodeJS.ProcessEnv,
+ *   maxEntriesPerDir?: number
+ * }} plan
+ * @returns {string}
+ */
+function buildElevatedMeasureScript(plan) {
+  const env = plan.env || process.env;
+  const safeResultPath = psSingleQuote(plan.resultJsonPath);
+  const maxEntries =
+    typeof plan.maxEntriesPerDir === 'number' && plan.maxEntriesPerDir > 0
+      ? Math.round(plan.maxEntriesPerDir)
+      : DEFAULT_MAX_SCAN_ENTRIES;
+
+  const safeTargets = (plan.dirs || [])
+    .filter((d) => !hasUnsafePathSyntax(d) && !isProtectedPath(d, env))
+    .map((d) => {
+      const key = normalizeComparePath(d);
+      return `@{ key = '${psSingleQuote(key)}'; path = '${psSingleQuote(d)}' }`;
+    })
+    .join(', ');
+
+  return `
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$maxEntries = ${maxEntries}
+$results = @{}
+
+function Test-IsReparsePoint([System.IO.FileSystemInfo]$item) {
+  return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+$targets = @(${safeTargets})
+foreach ($t in $targets) {
+  $dirPath = [string]$t.path
+  $key = [string]$t.key
+  $bytes = [int64]0
+  $itemCount = [int]0
+  $skippedCount = [int]0
+  $visited = [int]0
+  $truncated = $false
+
+  if ($dirPath -and (Test-Path -LiteralPath $dirPath)) {
+    $rootInfo = Get-Item -LiteralPath $dirPath -Force -ErrorAction SilentlyContinue
+    if ($rootInfo -and $rootInfo.PSIsContainer -and -not (Test-IsReparsePoint $rootInfo)) {
+      $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
+      $stack.Push($rootInfo)
+      while ($stack.Count -gt 0 -and $visited -lt $maxEntries) {
+        $cur = $stack.Pop()
+        $children = @()
+        try {
+          $children = $cur.GetFileSystemInfos()
+        } catch {
+          $skippedCount++
+          continue
+        }
+        foreach ($child in $children) {
+          if ($visited -ge $maxEntries) {
+            $truncated = $true
+            break
+          }
+          $visited++
+          if (Test-IsReparsePoint $child) {
+            $skippedCount++
+            continue
+          }
+          if ($child.PSIsContainer) {
+            $stack.Push($child)
+          } else {
+            $bytes += [int64]$child.Length
+            $itemCount++
+          }
+        }
+      }
+      if ($stack.Count -gt 0 -and $visited -ge $maxEntries) {
+        $truncated = $true
+      }
+    }
+  }
+
+  $results[$key] = [PSCustomObject]@{
+    bytes = $bytes
+    itemCount = $itemCount
+    skippedCount = $skippedCount
+    truncated = $truncated
+  }
+}
+
+$json = ([PSCustomObject]@{ results = $results }) | ConvertTo-Json -Depth 5 -Compress
 [System.IO.File]::WriteAllText('${safeResultPath}', $json, $utf8NoBom)
 exit 0
 `;
@@ -1784,17 +2248,25 @@ function clearRecycleBinWindows() {
  * Executes a full read-only disk usage and reclaimable storage scan across
  * logical volumes and all 8 allowlisted cleanup categories.
  *
+ * When `opts.includeAdminFolders` is `true` and one or more allowlisted system
+ * folders returned access denied, invokes a single strictly read-only elevated
+ * PowerShell measurement pass (`buildElevatedMeasureScript`) via
+ * `opts.runElevatedScript` to populate exact sizes for those locked folders.
+ *
  * @param {{
  *   platform?: string,
  *   env?: NodeJS.ProcessEnv,
  *   sdioDriversDir?: string | null,
  *   overridePaths?: Partial<Record<string, string[]>>,
- *   execPowerShell?: (script: string) => Promise<object>
+ *   includeAdminFolders?: boolean,
+ *   execPowerShell?: (script: string) => Promise<object>,
+ *   runElevatedScript?: (scriptPath: string) => Promise<{ error: Error | null, stderr: string, canceled: boolean }>
  * }} [opts]
  * @returns {Promise<object>} {@link DiskScanPayload}
  */
 async function scanDiskUsage(opts = {}) {
-  const scannedAt = new Date().toISOString();
+  const startedAt = Date.now();
+  const scannedAt = new Date(startedAt).toISOString();
   const platform = opts.platform || process.platform;
   const env = opts.env || process.env;
 
@@ -1838,16 +2310,25 @@ async function scanDiskUsage(opts = {}) {
   });
 
   // Helper to aggregate measurements across one or more allowlisted folders.
+  const measureDir = typeof opts.measureDir === 'function' ? opts.measureDir : measureDirectorySafe;
+  let totalFoldersChecked = 0;
+  let totalFilesScanned = 0;
+  let totalSkippedEntries = 0;
+  const lockedSystemDirs = [];
+  const seenLockedNorm = new Set();
+
   function measureMultiple(dirs, measureOpts = {}) {
     let bytes = 0;
     let itemCount = 0;
     let accessDenied = false;
     const displayPaths = [];
     const items = [];
+    const deniedDirs = [];
     let firstWarning = null;
 
     for (const dir of dirs) {
-      const m = measureDirectorySafe(dir, { env, ...measureOpts });
+      totalFoldersChecked++;
+      const m = measureDir(dir, { env, ...measureOpts });
       if (m.exists) {
         displayPaths.push(m.canonicalPath || dir);
       } else {
@@ -1855,12 +2336,22 @@ async function scanDiskUsage(opts = {}) {
       }
       bytes += m.bytes;
       itemCount += m.itemCount;
-      if (m.accessDenied) accessDenied = true;
+      totalFilesScanned += m.itemCount;
+      totalSkippedEntries += m.skippedCount;
+      if (m.accessDenied) {
+        accessDenied = true;
+        deniedDirs.push(dir);
+        const norm = normalizeComparePath(dir);
+        if (norm && !seenLockedNorm.has(norm)) {
+          seenLockedNorm.add(norm);
+          lockedSystemDirs.push(dir);
+        }
+      }
       if (m.warning && !firstWarning) firstWarning = m.warning;
       if (m.items.length > 0) items.push(...m.items);
     }
 
-    return { bytes, itemCount, accessDenied, displayPaths, items, warning: firstWarning };
+    return { bytes, itemCount, accessDenied, deniedDirs, displayPaths, items, warning: firstWarning };
   }
 
   // 1. User Temp
@@ -1911,7 +2402,7 @@ async function scanDiskUsage(opts = {}) {
     .map((f) => ({
       id: f.name,
       label: f.name,
-      detail: 'Cached offline driver pack archive',
+      detail: 'Downloaded driver pack',
       sizeBytes: f.sizeBytes,
       itemCount: 1,
       lastModified: new Date(f.mtimeMs).toISOString(),
@@ -1988,8 +2479,94 @@ async function scanDiskUsage(opts = {}) {
     gpuCategory,
   ];
 
+  // Optional read-only elevated measurement pass for locked system folders
+  // (`C:\Windows\Temp`, `C:\Windows\Minidump`, etc.) when explicitly requested.
+  let adminScanUsed = false;
+  let hasLockedFolders = lockedSystemDirs.length > 0;
+
+  if (opts.includeAdminFolders && lockedSystemDirs.length > 0) {
+    if (typeof opts.runElevatedScript !== 'function') {
+      warnings.push("Couldn't request Windows administrator permission to inspect locked system folders.");
+    } else {
+      const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-measure-'));
+      const scriptPath = path.join(jobDir, 'measure.ps1');
+      const resultJsonPath = path.join(jobDir, 'measure.json');
+
+      try {
+        const script = buildElevatedMeasureScript({
+          resultJsonPath,
+          dirs: lockedSystemDirs,
+          env,
+        });
+        fs.writeFileSync(scriptPath, script, 'utf8');
+        const { error, stderr, canceled } = await opts.runElevatedScript(scriptPath);
+
+        if (canceled) {
+          warnings.push(
+            'Windows administrator permission was canceled, so locked system folders were not inspected.'
+          );
+        } else if (fs.existsSync(resultJsonPath)) {
+          const parsed = JSON.parse(fs.readFileSync(resultJsonPath, 'utf8'));
+          const elevatedByKey = parsed?.results || {};
+          adminScanUsed = true;
+          hasLockedFolders = false;
+
+          const applyElevatedStats = (category, statsObj) => {
+            if (!statsObj.deniedDirs || statsObj.deniedDirs.length === 0) return;
+            let addedBytes = 0;
+            let addedItems = 0;
+            let addedSkipped = 0;
+            let anyTruncated = false;
+
+            for (const dir of statsObj.deniedDirs) {
+              const entry = elevatedByKey[normalizeComparePath(dir)];
+              if (!entry) continue;
+              addedBytes += Math.max(0, Number(entry.bytes) || 0);
+              addedItems += Math.max(0, Number(entry.itemCount) || 0);
+              addedSkipped += Math.max(0, Number(entry.skippedCount) || 0);
+              if (entry.truncated) anyTruncated = true;
+            }
+
+            category.reclaimableBytes += addedBytes;
+            category.itemCount += addedItems;
+            totalFilesScanned += addedItems;
+            totalSkippedEntries += addedSkipped;
+            if (anyTruncated) {
+              category.warning = `Stopped counting after ${DEFAULT_MAX_SCAN_ENTRIES.toLocaleString()} entries; actual size may be larger.`;
+            } else {
+              delete category.warning;
+            }
+          };
+
+          applyElevatedStats(winTempCategory, winTempStats);
+          applyElevatedStats(crashCategory, crashSysStats);
+          applyElevatedStats(wuCategory, wuStats);
+          if (crashCategory.itemCount > crashUserStats.itemCount) {
+            crashCategory.requiresElevation = true;
+          }
+        } else {
+          warnings.push(
+            (stderr || error?.message || "Couldn't inspect locked system folders with administrator permission.").trim()
+          );
+        }
+      } finally {
+        try {
+          fs.rmSync(jobDir, { recursive: true, force: true });
+        } catch {
+          // Ignore temp job cleanup errors.
+        }
+      }
+    }
+  }
+
   const totalReclaimableBytes = categories.reduce((sum, cat) => sum + cat.reclaimableBytes, 0);
   const hasAnyWarning = warnings.length > 0 || categories.some((c) => Boolean(c.warning));
+  const scanStats = {
+    durationMs: Math.max(0, Date.now() - startedAt),
+    foldersChecked: totalFoldersChecked + 2, // + DriverStore + Recycle Bin
+    filesScanned: totalFilesScanned + staleDriverItems.length + rbCount,
+    skippedEntries: totalSkippedEntries,
+  };
 
   return {
     scannedAt,
@@ -1998,6 +2575,9 @@ async function scanDiskUsage(opts = {}) {
     categories,
     totalReclaimableBytes,
     warnings,
+    scanStats,
+    hasLockedFolders,
+    ...(adminScanUsed ? { adminScanUsed: true } : {}),
   };
 }
 
@@ -2182,10 +2762,10 @@ async function runDiskCleanup(rawRequest, opts = {}) {
       const res = cleanMultiple(pathMap.gpu_shader_cache);
       const status = res.skippedLocked > 0 ? 'partial' : 'done';
       const message = dryRun
-        ? `Preview: ${res.itemsRemoved} cached shader file(s) ready to remove.`
+        ? `Preview: ${res.itemsRemoved} graphics cache file(s) ready to remove.`
         : res.skippedLocked > 0
-          ? `Removed ${res.itemsRemoved} shader file(s); skipped ${res.skippedLocked} in use.`
-          : `Removed ${res.itemsRemoved} cached shader file(s).`;
+          ? `Removed ${res.itemsRemoved} graphics cache file(s); skipped ${res.skippedLocked} in use.`
+          : `Removed ${res.itemsRemoved} graphics cache file(s).`;
       outcomesByCategory.set(catId, { categoryId: catId, status, ...res, message });
       log(`${def.title}: ${message}`);
       emit({ type: 'category', categoryId: catId, status, message });
@@ -2206,10 +2786,10 @@ async function runDiskCleanup(rawRequest, opts = {}) {
       });
       const status = res.skippedLocked > 0 ? 'partial' : 'done';
       const message = dryRun
-        ? `Preview: ${res.itemsRemoved} driver pack archive(s) ready to remove.`
+        ? `Preview: ${res.itemsRemoved} driver pack(s) ready to remove.`
         : res.skippedLocked > 0
-          ? `Removed ${res.itemsRemoved} archive(s); skipped ${res.skippedLocked} locked.`
-          : `Removed ${res.itemsRemoved} cached driver pack archive(s).`;
+          ? `Removed ${res.itemsRemoved} driver pack(s); skipped ${res.skippedLocked} currently in use.`
+          : `Removed ${res.itemsRemoved} downloaded driver pack(s).`;
       outcomesByCategory.set(catId, { categoryId: catId, status, ...res, message });
       log(`${def.title}: ${message}`);
       emit({ type: 'category', categoryId: catId, status, message });
@@ -2272,7 +2852,7 @@ async function runDiskCleanup(rawRequest, opts = {}) {
         const sysRes = cleanMultiple(pathMap.crash_dumps_wer_system);
         const totalRemoved = userRes.itemsRemoved + sysRes.itemsRemoved;
         const totalBytes = userRes.bytesFreed + sysRes.bytesFreed;
-        const message = `Preview: ${totalRemoved} crash report / dump file(s) ready to remove.`;
+        const message = `Preview: ${totalRemoved} crash report file(s) ready to remove.`;
         outcomesByCategory.set(catId, {
           categoryId: catId,
           status: 'done',
@@ -2370,7 +2950,7 @@ async function runDiskCleanup(rawRequest, opts = {}) {
           message,
         });
         log(`${def.title}: ${message}`);
-        emit({ type: 'category', categoryId: catId, status: 'done', message });
+        emit({ type: 'category', categoryId: catId, status: 'skipped', message });
       } else {
         elevatedPlan.staleDriverItems.push(...verifiedStaleDrivers);
       }
@@ -2439,7 +3019,7 @@ async function runDiskCleanup(rawRequest, opts = {}) {
                 ...crashUserPartialOutcome,
                 message:
                   crashUserPartialOutcome.itemsRemoved > 0
-                    ? `Removed ${crashUserPartialOutcome.itemsRemoved} user crash file(s); system crash reports skipped after UAC cancel.`
+                    ? `Removed ${crashUserPartialOutcome.itemsRemoved} user crash file(s); system crash reports were skipped because permission was canceled.`
                     : cancelMsg,
               });
             } else {
@@ -2499,7 +3079,7 @@ async function runDiskCleanup(rawRequest, opts = {}) {
             const message =
               mergedLocked > 0
                 ? `Removed ${mergedItems} crash report file(s); skipped ${mergedLocked} in use.`
-                : `Removed ${mergedItems} crash report / dump file(s).`;
+                : `Removed ${mergedItems} crash report file(s).`;
             outcomesByCategory.set('crash_dumps_wer', {
               categoryId: 'crash_dumps_wer',
               status,
@@ -2548,7 +3128,7 @@ async function runDiskCleanup(rawRequest, opts = {}) {
           }
         } else {
           const errMsg =
-            (stderr || error?.message || 'Elevated cleanup did not return a completion report.').trim();
+            (stderr || error?.message || "System cleanup didn't finish properly.").trim();
           log(errMsg);
           for (const catId of pendingElevatedIds) {
             outcomesByCategory.set(catId, {
@@ -2623,12 +3203,14 @@ module.exports = {
   cleanDirectorySafe,
   clampAnalyzeDepth,
   analyzeFolderUsage,
+  analyzeFolderUsageAsync,
   normalizeDriveLetter,
   classifyDriveMediaType,
   parseDriveVolumes,
   parsePnputilEnumDrivers,
   identifyStaleDrivers,
   buildDiskScanPowerShellScript,
+  buildElevatedMeasureScript,
   buildElevatedCleanupScript,
   scanDiskUsage,
   runDiskCleanup,

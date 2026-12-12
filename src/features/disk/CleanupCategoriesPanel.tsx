@@ -32,13 +32,16 @@ interface CleanupCategoriesPanelProps {
   selectedCategoryIds: CleanupCategoryId[];
   selectedItemIds: Partial<Record<CleanupCategoryId, string[]>>;
   selectionSummary: CleanupSelectionSummary;
+  isElectron: boolean;
   isScanning: boolean;
+  isAdminScanning?: boolean;
   isDryRunning: boolean;
   isCleaning: boolean;
   onToggleCategory: (id: CleanupCategoryId) => void;
   onToggleItem: (categoryId: CleanupCategoryId, itemId: string) => void;
   onSelectSafeDefaults: () => void;
   onClearSelection: () => void;
+  onScanWithAdmin?: () => void;
   onRunDryRun: () => void;
   onOpenConfirmModal: () => void;
 }
@@ -58,7 +61,7 @@ const RISK_META: Record<
     icon: <Shield className="w-3 h-3" />,
   },
   elevated: {
-    label: 'System service',
+    label: 'Windows system',
     badgeClass: 'border-rose-500/40 bg-rose-500/10 text-rose-400',
     icon: <ShieldAlert className="w-3 h-3" />,
   },
@@ -69,13 +72,16 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
   selectedCategoryIds,
   selectedItemIds,
   selectionSummary,
+  isElectron,
   isScanning,
+  isAdminScanning = false,
   isDryRunning,
   isCleaning,
   onToggleCategory,
   onToggleItem,
   onSelectSafeDefaults,
   onClearSelection,
+  onScanWithAdmin,
   onRunDryRun,
   onOpenConfirmModal,
 }) => {
@@ -146,7 +152,7 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
             className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-[#34D399]/35 bg-[#070D14] hover:border-[#34D399] text-[11px] font-semibold text-[#34D399] disabled:opacity-40 transition-colors cursor-pointer"
           >
             <Sparkles className="w-3 h-3" />
-            <span>Safe Defaults</span>
+            <span>Select Recommended</span>
           </button>
           <button
             type="button"
@@ -232,9 +238,24 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
                     <p className="text-[11px] text-slate-400 leading-relaxed">{cat.safetyNote}</p>
 
                     {cat.warning && (
-                      <div className="inline-flex items-center gap-1.5 text-[11px] text-[#FBBF24] bg-[#FBBF24]/10 border border-[#FBBF24]/30 rounded px-2 py-1 mt-1">
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span>{cat.warning}</span>
+                      <div className="flex flex-wrap items-center gap-2 mt-1">
+                        <div className="inline-flex items-center gap-1.5 text-[11px] text-[#FBBF24] bg-[#FBBF24]/10 border border-[#FBBF24]/30 rounded px-2 py-1">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>{cat.warning}</span>
+                        </div>
+                        {isElectron &&
+                          onScanWithAdmin &&
+                          /administrator permission is needed/i.test(cat.warning) && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={onScanWithAdmin}
+                              className="h-6 px-2.5 inline-flex items-center gap-1 rounded border border-[#FBBF24]/45 bg-[#070D14] hover:bg-[#FBBF24]/15 disabled:opacity-40 text-[11px] font-semibold text-[#FBBF24] transition-colors cursor-pointer"
+                            >
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>{isAdminScanning ? 'Checking...' : 'Scan as Admin'}</span>
+                            </button>
+                          )}
                       </div>
                     )}
 

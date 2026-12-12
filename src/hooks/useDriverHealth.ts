@@ -61,6 +61,26 @@ export function useDriverHealth(
         let result: DriverHealthScanPayload;
         if (isElectron && window.electronAPI?.scanDriverHealth) {
           result = await window.electronAPI.scanDriverHealth({ lookbackDays: days });
+        } else if (__ELECTRON_BUILD__) {
+          result = {
+            scannedAt: new Date().toISOString(),
+            lookbackDays: days,
+            status: 'unavailable',
+            warnings: ['Desktop bridge unavailable. Restart the PatchBay Windows app to scan your PC.'],
+            summary: {
+              stabilityScore: 0,
+              status: 'degraded',
+              faultingDeviceCount: 0,
+              crashEventCount: 0,
+              tdrResetCount: 0,
+              minidumpCount: 0,
+              scoreDeductions: [],
+            },
+            faultingDevices: [],
+            crashEvents: [],
+            minidumps: [],
+            error: 'Desktop bridge unavailable. Restart the PatchBay Windows app to scan your PC.',
+          };
         } else {
           result = getPreviewDriverHealthPayload(driversRef.current, days);
         }

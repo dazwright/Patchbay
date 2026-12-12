@@ -68,7 +68,21 @@ export interface FolderUsageNode {
   sizeBytes: number;
   fileCount: number;
   skippedCount: number;
+  /** `true` when traversal reached its safety cap before visiting every folder. */
+  truncated?: boolean;
+  /** Explains which safety limit stopped the walk when `truncated` is `true`. */
+  truncatedReason?: 'entry_limit' | 'time_limit';
+  /** Total elapsed scan time in milliseconds (populated on the root node). */
+  durationMs?: number;
   children?: FolderUsageNode[];
+}
+
+/** Transparent telemetry describing what a `scan-disk-usage` pass actually inspected. */
+export interface DiskScanStats {
+  durationMs: number;
+  foldersChecked: number;
+  filesScanned: number;
+  skippedEntries: number;
 }
 
 /** Full payload returned by `scan-disk-usage`. */
@@ -79,6 +93,11 @@ export interface DiskScanPayload {
   categories: CleanupCategory[];
   totalReclaimableBytes: number;
   warnings: string[];
+  scanStats?: DiskScanStats;
+  /** `true` when one or more allowlisted system folders required admin permission to measure. */
+  hasLockedFolders?: boolean;
+  /** `true` when locked system folders were measured with administrator permission in this scan. */
+  adminScanUsed?: boolean;
   error?: string;
 }
 
@@ -119,6 +138,6 @@ export interface DiskCleanupResult {
 export interface DiskProgressEvent {
   type: 'category' | 'log' | 'complete';
   categoryId?: CleanupCategoryId;
-  status?: 'running' | 'done' | 'partial' | 'failed';
+  status?: 'running' | 'done' | 'partial' | 'skipped' | 'failed';
   message: string;
 }

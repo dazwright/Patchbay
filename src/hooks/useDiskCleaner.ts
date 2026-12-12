@@ -31,6 +31,7 @@ export interface DiskCleanerController {
   isElectron: boolean;
   payload: DiskScanPayload | null;
   isScanning: boolean;
+  isAdminScanning: boolean;
   scanError: string | null;
   selectedCategoryIds: CleanupCategoryId[];
   selectedItemIds: Partial<Record<CleanupCategoryId, string[]>>;
@@ -38,13 +39,14 @@ export interface DiskCleanerController {
   folderUsage: FolderUsageNode | null;
   analyzingFolderPath: string | null;
   isAnalyzingFolder: boolean;
+  folderProgressMessage: string | null;
   folderError: string | null;
   isDryRunning: boolean;
   isCleaning: boolean;
   progressEvents: DiskProgressEvent[];
   lastDryRunResult: DiskCleanupResult | null;
   lastCleanupResult: DiskCleanupResult | null;
-  runDiskScan: () => Promise<DiskScanPayload | null>;
+  runDiskScan: (opts?: { includeAdminFolders?: boolean }) => Promise<DiskScanPayload | null>;
   toggleCategory: (categoryId: CleanupCategoryId) => void;
   toggleCategoryItem: (categoryId: CleanupCategoryId, itemId: string) => void;
   selectSafeDefaults: () => void;
@@ -62,6 +64,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
 
   const [payload, setPayload] = useState<DiskScanPayload | null>(null);
   const [isScanning, setIsScanning] = useState<boolean>(false);
+  const [isAdminScanning, setIsAdminScanning] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
 
   const [selectedCategoryIds, setSelectedCategoryIds] = useState<CleanupCategoryId[]>([]);
@@ -72,6 +75,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
   const [folderUsage, setFolderUsage] = useState<FolderUsageNode | null>(null);
   const [analyzingFolderPath, setAnalyzingFolderPath] = useState<string | null>(null);
   const [isAnalyzingFolder, setIsAnalyzingFolder] = useState<boolean>(false);
+  const [folderProgressMessage, setFolderProgressMessage] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
 
   const [isDryRunning, setIsDryRunning] = useState<boolean>(false);
@@ -82,49 +86,73 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
 
   const scanSeqRef = useRef(0);
   const folderSeqRef = useRef(0);
+  const isAnalyzingFolderRef = useRef(false);
+  isAnalyzingFolderRef.current = isAnalyzingFolder;
 
-  // Subscribe to streaming main-process cleanup progress events.
+  // Subscribe to streaming main-process cleanup and folder-analysis progress events.
   useEffect(() => {
     if (!isElectron || !window.electronAPI?.onDiskProgress) return;
     const unsubscribe = window.electronAPI.onDiskProgress((event) => {
+      if (isAnalyzingFolderRef.current && !event.categoryId) {
+        setFolderProgressMessage(event.message);
+        return;
+      }
       setProgressEvents((prev) => [...prev.slice(-199), event]);
     });
     return unsubscribe;
   }, [isElectron]);
 
-  const runDiskScan = useCallback(async (): Promise<DiskScanPayload | null> => {
-    const seq = ++scanSeqRef.current;
-    setIsScanning(true);
-    setScanError(null);
+  const runDiskScan = useCallback(
+    async (opts?: { includeAdminFolders?: boolean }): Promise<DiskScanPayload | null> => {
+      const includeAdminFolders = Boolean(opts?.includeAdminFolders);
+      const seq = ++scanSeqRef.current;
+      setIsScanning(true);
+      if (includeAdminFolders) setIsAdminScanning(true);
+      setScanError(null);
 
-    try {
-      let result: DiskScanPayload;
-      if (isElectron && window.electronAPI?.scanDiskUsage) {
-        result = await window.electronAPI.scanDiskUsage();
-      } else {
-        result = getPreviewDiskScanPayload();
-      }
+      try {
+        let result: DiskScanPayload;
+        if (isElectron && window.electronAPI?.scanDiskUsage) {
+          result = includeAdminFolders
+            ? await window.electronAPI.scanDiskUsage({ includeAdminFolders: true })
+            : await window.electronAPI.scanDiskUsage();
+        } else if (__ELECTRON_BUILD__) {
+          result = {
+            scannedAt: new Date().toISOString(),
+            status: 'unavailable',
+            volumes: [],
+            categories: [],
+            totalReclaimableBytes: 0,
+            warnings: ['Desktop bridge unavailable. Restart the PatchBay Windows app to scan your drives.'],
+            error: 'Desktop bridge unavailable. Restart the PatchBay Windows app to scan your drives.',
+          };
+        } else {
+          result = getPreviewDiskScanPayload();
+        }
 
-      if (seq !== scanSeqRef.current) return null;
-      setPayload(result);
-      setSelectedCategoryIds(getDefaultSelectedCategoryIds(result.categories));
-      setSelectedItemIds(getDefaultSelectedItemIds(result.categories));
-      setLastDryRunResult(null);
-      if (result.error) {
-        setScanError(result.error);
+        if (seq !== scanSeqRef.current) return null;
+        setPayload(result);
+        setSelectedCategoryIds(getDefaultSelectedCategoryIds(result.categories));
+        setSelectedItemIds(getDefaultSelectedItemIds(result.categories));
+        setLastDryRunResult(null);
+        if (result.error) {
+          setScanError(result.error);
+        }
+        return result;
+      } catch (err) {
+        if (seq !== scanSeqRef.current) return null;
+        const message = err instanceof Error ? err.message : "Disk scan couldn't complete.";
+        setScanError(message);
+        return null;
+      } finally {
+        if (seq === scanSeqRef.current) {
+          setIsScanning(false);
+          setIsAdminScanning(false);
+        }
       }
-      return result;
-    } catch (err) {
-      if (seq !== scanSeqRef.current) return null;
-      const message = err instanceof Error ? err.message : "Disk scan couldn't complete.";
-      setScanError(message);
-      return null;
-    } finally {
-      if (seq === scanSeqRef.current) {
-        setIsScanning(false);
-      }
-    }
-  }, [isElectron]);
+    },
+    [isElectron]
+  );
 
   const toggleCategory = useCallback((categoryId: CleanupCategoryId) => {
     setLastDryRunResult(null);
@@ -165,14 +193,20 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
       if (!trimmed) return null;
 
       const seq = ++folderSeqRef.current;
+      isAnalyzingFolderRef.current = true;
       setIsAnalyzingFolder(true);
       setAnalyzingFolderPath(trimmed);
+      setFolderProgressMessage(`Starting folder scan of ${trimmed}...`);
       setFolderError(null);
 
       try {
         let tree: FolderUsageNode | null;
         if (isElectron && window.electronAPI?.analyzeFolderUsage) {
           tree = await window.electronAPI.analyzeFolderUsage(trimmed, { maxDepth });
+        } else if (__ELECTRON_BUILD__) {
+          setFolderError('Desktop bridge unavailable. Restart the PatchBay Windows app to inspect folders.');
+          setFolderUsage(null);
+          return null;
         } else {
           tree = getPreviewFolderUsage(trimmed);
         }
@@ -193,7 +227,9 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
         return null;
       } finally {
         if (seq === folderSeqRef.current) {
+          isAnalyzingFolderRef.current = false;
           setIsAnalyzingFolder(false);
+          setFolderProgressMessage(null);
         }
       }
     },
@@ -203,6 +239,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
   const clearFolderUsage = useCallback(() => {
     setFolderUsage(null);
     setAnalyzingFolderPath(null);
+    setFolderProgressMessage(null);
     setFolderError(null);
   }, []);
 
@@ -223,6 +260,17 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
       let result: DiskCleanupResult;
       if (isElectron && window.electronAPI?.runDiskCleanup) {
         result = await window.electronAPI.runDiskCleanup(request);
+      } else if (__ELECTRON_BUILD__) {
+        result = {
+          success: false,
+          dryRun: true,
+          totalBytesFreed: 0,
+          totalItemsRemoved: 0,
+          totalSkippedLocked: 0,
+          outcomes: [],
+          logs: ['Desktop bridge unavailable. Restart the PatchBay Windows app to preview cleanup.'],
+          error: 'ELECTRON_BRIDGE_UNAVAILABLE',
+        };
       } else {
         result = runPreviewDiskCleanup(payload, request);
       }
@@ -265,6 +313,17 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
       let result: DiskCleanupResult;
       if (isElectron && window.electronAPI?.runDiskCleanup) {
         result = await window.electronAPI.runDiskCleanup(request);
+      } else if (__ELECTRON_BUILD__) {
+        result = {
+          success: false,
+          dryRun: false,
+          totalBytesFreed: 0,
+          totalItemsRemoved: 0,
+          totalSkippedLocked: 0,
+          outcomes: [],
+          logs: ['Desktop bridge unavailable. Restart the PatchBay Windows app to clean files.'],
+          error: 'ELECTRON_BRIDGE_UNAVAILABLE',
+        };
       } else {
         result = runPreviewDiskCleanup(payload, request);
       }
@@ -319,6 +378,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
     isElectron,
     payload,
     isScanning,
+    isAdminScanning,
     scanError,
     selectedCategoryIds,
     selectedItemIds,
@@ -326,6 +386,7 @@ export function useDiskCleaner(options: UseDiskCleanerOptions = {}): DiskCleaner
     folderUsage,
     analyzingFolderPath,
     isAnalyzingFolder,
+    folderProgressMessage,
     folderError,
     isDryRunning,
     isCleaning,

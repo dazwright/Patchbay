@@ -930,7 +930,7 @@ export function parsePowerShellDriverExport(
       const infBase = String(
         winningSource === 'sdio_pack' && matchedSdio?.infName
           ? matchedSdio.infName
-          : raw.InfName || `${category}_drv_${index}.inf`
+          : raw.InfName || 'Unknown'
       );
 
       const releaseNotes: string[] = [];

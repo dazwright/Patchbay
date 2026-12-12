@@ -9,11 +9,49 @@
 import type { DriverItem } from '../types/driver';
 import type {
   DriverCrashEvent,
+  DriverCrashSource,
   DriverHealthScanPayload,
   FaultingDevice,
 } from '../types/health';
 
 export const HEALTH_LOOKBACK_OPTIONS = [7, 30, 90] as const;
+
+export type ActionPriority = 'critical' | 'recommended' | 'monitor';
+
+/** A grouped, deduplicated set of repeating crash events sharing the same source & culprit. */
+export interface CrashEventGroup {
+  key: string;
+  source: DriverCrashSource;
+  culpritLabel: string;
+  driverHint?: string;
+  deviceId?: string;
+  matchedDriverId?: string;
+  level: DriverCrashEvent['level'];
+  count: number;
+  latestTimestamp: string;
+  sampleSummary: string;
+  events: DriverCrashEvent[];
+}
+
+/** Plain-English prioritized recommendation telling the user what happened and what to do next. */
+export interface HealthActionItem {
+  id: string;
+  priority: ActionPriority;
+  category: 'faulting_device' | DriverCrashSource;
+  title: string;
+  occurrences: number;
+  latestTimestamp?: string;
+  whatItMeans: string;
+  steps: string[];
+  matchedDriverId?: string;
+  matchedDriverName?: string;
+  hasAvailableUpdate?: boolean;
+  faultingDeviceId?: string;
+  filterSource?: DriverCrashSource;
+  filterQuery?: string;
+  showDeviceManager?: boolean;
+  showSystemProtection?: boolean;
+}
 
 const RE_PCI_BASE = /^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/i;
 const RE_HDA_BASE = /^(HDAUDIO\\FUNC_01&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/i;
@@ -290,4 +328,398 @@ export function getPreviewDriverHealthPayload(
   };
 
   return correlateHealthWithDrivers(rawPayload, drivers);
+}
+
+// ---------------------------------------------------------------------------
+// Culprit Grouping & Plain-English Action Plan ("What To Do Next")
+// ---------------------------------------------------------------------------
+
+const LEVEL_RANK: Record<DriverCrashEvent['level'], number> = {
+  critical: 0,
+  error: 1,
+  warning: 2,
+  info: 3,
+};
+
+const PRIORITY_RANK: Record<ActionPriority, number> = {
+  critical: 0,
+  recommended: 1,
+  monitor: 2,
+};
+
+function getEventCulpritKey(ev: DriverCrashEvent): { key: string; label: string; query: string } {
+  if (ev.driverHint) {
+    const clean = ev.driverHint.trim();
+    return { key: `hint:${clean.toLowerCase()}`, label: clean, query: clean };
+  }
+  if (ev.deviceId) {
+    const base = extractBaseHardwareId(ev.deviceId) || ev.deviceId.toUpperCase();
+    return { key: `dev:${base}`, label: base, query: base };
+  }
+  if (ev.matchedDriverId) {
+    return { key: `drv:${ev.matchedDriverId}`, label: ev.provider, query: ev.provider };
+  }
+  return {
+    key: `evt:${ev.provider.toLowerCase()}:${ev.eventId}`,
+    label: `${ev.provider} (Event ${ev.eventId})`,
+    query: String(ev.eventId),
+  };
+}
+
+/**
+ * Collapses repeating Windows Event Log entries sharing the same crash category
+ * and culprit driver/device so operators see e.g. 3 distinct causes instead of
+ * 70 individual chronological lines.
+ */
+export function groupCrashEvents(events: DriverCrashEvent[]): CrashEventGroup[] {
+  const groups = new Map<string, CrashEventGroup>();
+
+  for (const ev of events) {
+    const culprit = getEventCulpritKey(ev);
+    const groupKey = `${ev.source}|${culprit.key}`;
+    const existing = groups.get(groupKey);
+
+    if (!existing) {
+      groups.set(groupKey, {
+        key: groupKey,
+        source: ev.source,
+        culpritLabel: culprit.label,
+        driverHint: ev.driverHint,
+        deviceId: ev.deviceId,
+        matchedDriverId: ev.matchedDriverId,
+        level: ev.level,
+        count: 1,
+        latestTimestamp: ev.timestamp,
+        sampleSummary: ev.summary,
+        events: [ev],
+      });
+    } else {
+      existing.count += 1;
+      existing.events.push(ev);
+      if (LEVEL_RANK[ev.level] < LEVEL_RANK[existing.level]) {
+        existing.level = ev.level;
+      }
+      if (Date.parse(ev.timestamp) > Date.parse(existing.latestTimestamp)) {
+        existing.latestTimestamp = ev.timestamp;
+        existing.sampleSummary = ev.summary;
+      }
+      if (!existing.matchedDriverId && ev.matchedDriverId) {
+        existing.matchedDriverId = ev.matchedDriverId;
+      }
+      if (!existing.deviceId && ev.deviceId) {
+        existing.deviceId = ev.deviceId;
+      }
+    }
+  }
+
+  return Array.from(groups.values()).sort((a, b) => {
+    const lvlDiff = LEVEL_RANK[a.level] - LEVEL_RANK[b.level];
+    if (lvlDiff !== 0) return lvlDiff;
+    if (b.count !== a.count) return b.count - a.count;
+    return Date.parse(b.latestTimestamp) - Date.parse(a.latestTimestamp);
+  });
+}
+
+function formatTimes(n: number): string {
+  return n === 1 ? 'once' : `${n} times`;
+}
+
+/**
+ * Synthesizes faulting PnP devices, grouped crash events, and BSOD minidumps
+ * into a concise, prioritized plain-English action plan telling the user what
+ * each problem means and the exact next steps to fix it.
+ */
+export function buildHealthActionPlan(
+  payload: DriverHealthScanPayload | null,
+  drivers: DriverItem[] = []
+): HealthActionItem[] {
+  if (!payload) return [];
+
+  const driverById = new Map<string, DriverItem>();
+  for (const d of drivers) {
+    driverById.set(d.id, d);
+  }
+
+  const actions: HealthActionItem[] = [];
+
+  // 1. Active Plug-and-Play Hardware Errors (currently broken right now)
+  for (const dev of payload.faultingDevices) {
+    const linked = dev.matchedDriverId ? driverById.get(dev.matchedDriverId) : undefined;
+    const hasUpdate = !!linked && linked.severity !== 'up_to_date';
+    const priority: ActionPriority = dev.severity === 'critical' ? 'critical' : 'recommended';
+
+    const steps: string[] = [];
+    if (dev.errorCode === 28 || dev.errorCode === 39 || dev.errorCode === 52) {
+      steps.push(
+        linked
+          ? `Open ${linked.name} in the Drivers tab and install the verified driver package.`
+          : 'Open the Drivers tab and scan for a verified update for this device.'
+      );
+      steps.push('If the error remains, open Device Manager to reinstall the device.');
+    } else if (dev.errorCode === 14 || dev.errorCode === 38) {
+      steps.push('Save your work and restart Windows to complete pending driver setup.');
+      steps.push('Run Scan Again after rebooting to confirm the error clears.');
+    } else if (dev.errorCode === 22) {
+      steps.push('If you disabled this device on purpose, no action is needed.');
+      steps.push('Otherwise, open Device Manager and re-enable the device.');
+    } else {
+      steps.push('Click Restart Device below to reset this hardware without rebooting Windows.');
+      steps.push(
+        hasUpdate && linked
+          ? `Install the available update for ${linked.name} in the Drivers tab.`
+          : linked
+          ? `Open ${linked.name} in the Drivers tab to reinstall or roll back to a previous driver.`
+          : 'Check the Drivers tab for a newer driver or inspect the device in Device Manager.'
+      );
+    }
+
+    actions.push({
+      id: `fault:${dev.deviceId}`,
+      priority,
+      category: 'faulting_device',
+      title: `${dev.name} has a hardware error (Code ${dev.errorCode})`,
+      occurrences: 1,
+      whatItMeans: dev.errorSummary,
+      steps,
+      matchedDriverId: linked?.id ?? dev.matchedDriverId,
+      matchedDriverName: linked?.name,
+      hasAvailableUpdate: hasUpdate,
+      faultingDeviceId: dev.deviceId,
+      showDeviceManager: true,
+    });
+  }
+
+  // 2. Grouped Windows Event Log Crash Culprits
+  const grouped = groupCrashEvents(payload.crashEvents);
+  for (const grp of grouped) {
+    const linked = grp.matchedDriverId ? driverById.get(grp.matchedDriverId) : undefined;
+    const hasUpdate = !!linked && linked.severity !== 'up_to_date';
+    const driverLabel = linked?.name || grp.driverHint || grp.culpritLabel;
+    const filterQuery = grp.driverHint || grp.deviceId || '';
+
+    if (grp.source === 'bugcheck') {
+      actions.push({
+        id: `grp:${grp.key}`,
+        priority: 'critical',
+        category: 'bugcheck',
+        title: grp.driverHint
+          ? `Blue Screen crash linked to ${grp.driverHint} (${formatTimes(grp.count)})`
+          : `Blue Screen crash recorded (${formatTimes(grp.count)})`,
+        occurrences: grp.count,
+        latestTimestamp: grp.latestTimestamp,
+        whatItMeans:
+          'Windows had to restart suddenly because a low-level driver or kernel component hit a fatal error.',
+        steps: [
+          hasUpdate && linked
+            ? `Update ${linked.name} in the Drivers tab (leave System Restore enabled before installing).`
+            : linked
+            ? `Open ${linked.name} in the Drivers tab and roll back if crashes started after a recent update, or reinstall the driver.`
+            : 'Check the Drivers tab for pending graphics, chipset, or network updates—these are the most common Blue Screen causes.',
+          'Check System Restore so you have a recent recovery point before making driver changes.',
+          'Click View Events below to inspect the exact Blue Screen stop code.',
+        ],
+        matchedDriverId: linked?.id ?? grp.matchedDriverId,
+        matchedDriverName: linked?.name,
+        hasAvailableUpdate: hasUpdate,
+        filterSource: 'bugcheck',
+        filterQuery,
+        showSystemProtection: true,
+      });
+    } else if (grp.source === 'display_tdr') {
+      actions.push({
+        id: `grp:${grp.key}`,
+        priority: grp.count >= 3 ? 'critical' : 'recommended',
+        category: 'display_tdr',
+        title: `Graphics driver froze ${formatTimes(grp.count)} (${driverLabel})`,
+        occurrences: grp.count,
+        latestTimestamp: grp.latestTimestamp,
+        whatItMeans:
+          "Your graphics driver stopped responding briefly and Windows automatically reset it so your PC wouldn't Blue Screen.",
+        steps: [
+          hasUpdate && linked
+            ? `Install the newer driver for ${linked.name} in the Drivers tab.`
+            : linked
+            ? `Open ${linked.name} in the Drivers tab to reinstall or roll back if freezes started after a recent update.`
+            : 'Update or clean-reinstall your graphics driver from the Drivers tab.',
+          'If freezes happen during games or heavy GPU loads, check GPU temperatures and disable unstable overclocks.',
+        ],
+        matchedDriverId: linked?.id ?? grp.matchedDriverId,
+        matchedDriverName: linked?.name,
+        hasAvailableUpdate: hasUpdate,
+        filterSource: 'display_tdr',
+        filterQuery,
+      });
+    } else if (grp.source === 'umdf_crash') {
+      actions.push({
+        id: `grp:${grp.key}`,
+        priority: grp.count >= 2 ? 'critical' : 'recommended',
+        category: 'umdf_crash',
+        title: `Device driver crashed ${formatTimes(grp.count)} (${driverLabel})`,
+        occurrences: grp.count,
+        latestTimestamp: grp.latestTimestamp,
+        whatItMeans:
+          'A Windows user-mode device driver crashed and temporarily disconnected the hardware it controls.',
+        steps: [
+          linked
+            ? `Open ${linked.name} in the Drivers tab to update or reinstall its driver.`
+            : 'Unplug and reconnect the peripheral device, and check the Drivers tab for USB or peripheral driver updates.',
+          'Open Device Manager to check if the device shows a warning icon.',
+        ],
+        matchedDriverId: linked?.id ?? grp.matchedDriverId,
+        matchedDriverName: linked?.name,
+        hasAvailableUpdate: hasUpdate,
+        filterSource: 'umdf_crash',
+        filterQuery,
+        showDeviceManager: true,
+      });
+    } else if (grp.source === 'kernel_power') {
+      actions.push({
+        id: `grp:${grp.key}`,
+        priority: grp.count >= 2 ? 'critical' : 'recommended',
+        category: 'kernel_power',
+        title: `PC restarted unexpectedly (${formatTimes(grp.count)})`,
+        occurrences: grp.count,
+        latestTimestamp: grp.latestTimestamp,
+        whatItMeans:
+          'Windows detected a sudden power cut, forced power-button shutdown, or hard freeze (Event 41).',
+        steps: [
+          'If you held the power button down or lost wall power, you can safely ignore that event.',
+          'If your PC shut off on its own, install any pending chipset, BIOS, or graphics updates in the Drivers tab and check power/cooling.',
+        ],
+        filterSource: 'kernel_power',
+        filterQuery: '',
+        showSystemProtection: true,
+      });
+    } else if (grp.source === 'whea') {
+      const isFatal = grp.level === 'critical';
+      actions.push({
+        id: `grp:${grp.key}`,
+        priority: isFatal ? 'critical' : grp.count >= 5 ? 'recommended' : 'monitor',
+        category: 'whea',
+        title: isFatal
+          ? `Serious hardware error recorded (${formatTimes(grp.count)})`
+          : `Corrected hardware/PCIe warnings (${formatTimes(grp.count)})`,
+        occurrences: grp.count,
+        latestTimestamp: grp.latestTimestamp,
+        whatItMeans: isFatal
+          ? 'Windows recorded an uncorrectable CPU, memory, or PCIe bus hardware fault.'
+          : 'Windows detected and automatically fixed minor PCIe/hardware bus errors. A few are often harmless, while frequent repeats point to BIOS, chipset, or power-saving settings.',
+        steps: isFatal
+          ? [
+              'Update your motherboard chipset drivers in the Drivers tab and check for a UEFI/BIOS firmware update.',
+              'Reset any aggressive CPU/memory overclocks (XMP/EXPO) and verify system cooling.',
+            ]
+          : [
+              'Install any pending chipset or GPU updates in the Drivers tab.',
+              'If warnings keep repeating frequently, check PCIe Link State Power Management or reseat your PCIe card.',
+            ],
+        matchedDriverId: linked?.id ?? grp.matchedDriverId,
+        matchedDriverName: linked?.name,
+        hasAvailableUpdate: hasUpdate,
+        filterSource: 'whea',
+        filterQuery,
+      });
+    } else if (grp.source === 'kernel_pnp') {
+      const hasStartFailure = grp.events.some((e) => e.eventId === 411);
+      const isWudfRd = /^wudfrd$/i.test(grp.driverHint || '');
+      actions.push({
+        id: `grp:${grp.key}`,
+        priority: hasStartFailure || grp.count >= 5 ? 'recommended' : 'monitor',
+        category: 'kernel_pnp',
+        title: `Driver had trouble starting: ${driverLabel} (${formatTimes(grp.count)})`,
+        occurrences: grp.count,
+        latestTimestamp: grp.latestTimestamp,
+        whatItMeans: isWudfRd
+          ? 'Windows logged a delayed peripheral driver load during startup (WudfRd). If your USB, audio, and Bluetooth devices are working normally, this is usually harmless.'
+          : 'Windows had trouble initializing this device driver when starting up or connecting the hardware.',
+        steps: [
+          hasUpdate && linked
+            ? `Install the pending update for ${linked.name} in the Drivers tab.`
+            : linked
+            ? `Open ${linked.name} in the Drivers tab to check its status or reinstall the driver.`
+            : 'Check the Hardware Errors tab—if nothing shows an active error and your devices work normally, you can monitor this without urgent action.',
+          'If a specific USB, dock, or sensor device is misbehaving, update its driver or open Device Manager.',
+        ],
+        matchedDriverId: linked?.id ?? grp.matchedDriverId,
+        matchedDriverName: linked?.name,
+        hasAvailableUpdate: hasUpdate,
+        filterSource: 'kernel_pnp',
+        filterQuery,
+        showDeviceManager: true,
+      });
+    } else if (grp.source === 'service_control_manager') {
+      const hasBootFail = grp.events.some((e) => e.eventId === 7026);
+      actions.push({
+        id: `grp:${grp.key}`,
+        priority: hasBootFail || grp.count >= 3 ? 'recommended' : 'monitor',
+        category: 'service_control_manager',
+        title: `Driver service failed to start: ${driverLabel} (${formatTimes(grp.count)})`,
+        occurrences: grp.count,
+        latestTimestamp: grp.latestTimestamp,
+        whatItMeans:
+          'A background driver service failed to start with Windows—often from a broken driver install or leftover software from hardware you no longer use.',
+        steps: [
+          linked
+            ? `Open ${linked.name} in the Drivers tab to update or reinstall its driver.`
+            : 'If you recognize this driver and still use the hardware, reinstall its driver from the Drivers tab or manufacturer.',
+          'If it belongs to old hardware or software you already uninstalled, you can safely ignore it or remove the leftover app.',
+        ],
+        matchedDriverId: linked?.id ?? grp.matchedDriverId,
+        matchedDriverName: linked?.name,
+        hasAvailableUpdate: hasUpdate,
+        filterSource: 'service_control_manager',
+        filterQuery,
+        showDeviceManager: true,
+      });
+    } else {
+      actions.push({
+        id: `grp:${grp.key}`,
+        priority: 'monitor',
+        category: 'reliability',
+        title: `Stability warning recorded (${formatTimes(grp.count)})`,
+        occurrences: grp.count,
+        latestTimestamp: grp.latestTimestamp,
+        whatItMeans: 'Windows recorded a driver stability warning in its reliability log.',
+        steps: [
+          'Check the Drivers tab for any pending updates.',
+          'Click View Events below to review the full Windows message.',
+        ],
+        matchedDriverId: linked?.id ?? grp.matchedDriverId,
+        matchedDriverName: linked?.name,
+        hasAvailableUpdate: hasUpdate,
+        filterSource: 'reliability',
+        filterQuery,
+      });
+    }
+  }
+
+  // 3. Orphaned Minidumps (if .dmp files exist without a corresponding BugCheck Event 1001)
+  const hasBugcheckAction = actions.some((a) => a.category === 'bugcheck');
+  if (payload.minidumps.length > 0 && !hasBugcheckAction) {
+    actions.push({
+      id: 'dumps:unlinked',
+      priority: 'critical',
+      category: 'bugcheck',
+      title: `${payload.minidumps.length} Blue Screen crash ${
+        payload.minidumps.length === 1 ? 'report' : 'reports'
+      } saved on disk`,
+      occurrences: payload.minidumps.length,
+      latestTimestamp: payload.minidumps[0]?.timestamp,
+      whatItMeans:
+        'Windows saved Blue Screen crash dump files (.dmp) in C:\\Windows\\Minidump during this period.',
+      steps: [
+        'Check the Drivers tab for any pending graphics, chipset, or network driver updates.',
+        'Open the Blue Screen Reports tab below to see the exact dates these crashes occurred.',
+      ],
+      showSystemProtection: true,
+    });
+  }
+
+  actions.sort((a, b) => {
+    const pDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+    if (pDiff !== 0) return pDiff;
+    return b.occurrences - a.occurrences;
+  });
+
+  return actions;
 }

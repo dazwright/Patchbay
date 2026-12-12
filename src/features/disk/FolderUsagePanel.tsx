@@ -24,6 +24,7 @@ interface FolderUsagePanelProps {
   folderUsage: FolderUsageNode | null;
   analyzingFolderPath: string | null;
   isAnalyzingFolder: boolean;
+  folderProgressMessage?: string | null;
   folderError: string | null;
   onAnalyzeFolder: (rootPath: string, maxDepth?: number) => void;
 }
@@ -35,6 +36,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
   folderUsage,
   analyzingFolderPath,
   isAnalyzingFolder,
+  folderProgressMessage,
   folderError,
   onAnalyzeFolder,
 }) => {
@@ -73,7 +75,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
             <FolderSearch className="w-4 h-4 text-[#38BDF8]" />
-            <span>Inspect Folder Size (Read-Only)</span>
+            <span>Check Folder Sizes</span>
           </div>
           <span className="inline-flex items-center gap-1 text-[11px] text-[#34D399]">
             <ShieldCheck className="w-3.5 h-3.5" />
@@ -155,6 +157,19 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
         )}
       </form>
 
+      {/* Live Async Scan Progress */}
+      {isAnalyzingFolder && (
+        <div
+          role="status"
+          className="rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-3 flex items-center gap-2.5 text-xs text-sky-100"
+        >
+          <RotateCw className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />
+          <span className="font-mono text-[11px] truncate">
+            {folderProgressMessage || `Scanning ${analyzingFolderPath || 'folder'}...`}
+          </span>
+        </div>
+      )}
+
       {/* Error State */}
       {folderError && (
         <div
@@ -182,13 +197,37 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
               <span className="text-slate-400">
                 {folderUsage.fileCount.toLocaleString()} files
               </span>
+              {typeof folderUsage.durationMs === 'number' && (
+                <span className="text-slate-400">
+                  {(folderUsage.durationMs / 1000).toFixed(1)}s
+                </span>
+              )}
               {folderUsage.skippedCount > 0 && (
                 <span className="text-[#FBBF24]">
-                  {folderUsage.skippedCount.toLocaleString()} protected/linked skipped
+                  {folderUsage.skippedCount.toLocaleString()} protected or shortcut folders skipped
                 </span>
               )}
             </div>
           </div>
+
+          {/* Partial Scan / Cap Reached Warning */}
+          {folderUsage.truncated && (
+            <div
+              role="status"
+              className="px-4 py-2.5 border-b border-[#FBBF24]/30 bg-[#FBBF24]/10 flex items-start gap-2.5 text-xs text-amber-100"
+            >
+              <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
+              <span>
+                <strong>Partial scan:</strong>{' '}
+                {folderUsage.truncatedReason === 'time_limit'
+                  ? 'Stopped after reaching the 45-second safety time limit so the app stays responsive.'
+                  : 'Stopped after reaching the 1.5 million file safety limit.'}{' '}
+                Folder totals below may be incomplete — click <strong>Open</strong> on a specific
+                subfolder (like <span className="font-mono">Users</span> or{' '}
+                <span className="font-mono">Program Files</span>) for an exact count.
+              </span>
+            </div>
+          )}
 
           {children.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-400">
@@ -280,7 +319,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
             Choose a drive or folder above to see what&apos;s taking up the most room
           </p>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Folder Breakdown is completely read-only. Protected system folders and symbolic links
+            Folder Breakdown is completely read-only. Protected system folders and shortcut folders
             are safely skipped automatically.
           </p>
         </div>

@@ -135,6 +135,7 @@ function Harness({
       controller={controller}
       specs={sampleSpecs}
       driverCount={sampleDrivers.length}
+      drivers={sampleDrivers}
       onJumpToUpdates={onJumpToUpdates}
       onJumpToDriver={onJumpToDriver}
     />
@@ -224,5 +225,90 @@ describe('DriverHealthView (Section 02 UI)', () => {
     expect(
       screen.queryByText(/Windows administrator permission was canceled/i)
     ).not.toBeInTheDocument();
+  });
+
+  it('displays What To Do Next action plan and groups repeating crashes by cause', async () => {
+    const repeatedCrashPayload: DriverHealthScanPayload = {
+      scannedAt: '2026-12-12T12:00:00.000Z',
+      lookbackDays: 30,
+      status: 'ok',
+      warnings: [],
+      summary: {
+        stabilityScore: 82,
+        status: 'degraded',
+        faultingDeviceCount: 0,
+        crashEventCount: 3,
+        tdrResetCount: 3,
+        minidumpCount: 0,
+        scoreDeductions: [{ reason: '3 graphics freezes and recoveries', points: 18 }],
+      },
+      faultingDevices: [],
+      crashEvents: [
+        {
+          id: 'tdr-1',
+          timestamp: '2026-12-12T11:00:00.000Z',
+          source: 'display_tdr',
+          provider: 'Display',
+          eventId: 4101,
+          level: 'warning',
+          driverHint: 'nvlddmkm.sys',
+          summary: 'Graphics driver nvlddmkm.sys froze briefly and recovered.',
+          rawMessage: 'Display driver nvlddmkm stopped responding.',
+        },
+        {
+          id: 'tdr-2',
+          timestamp: '2026-12-11T11:00:00.000Z',
+          source: 'display_tdr',
+          provider: 'Display',
+          eventId: 4101,
+          level: 'warning',
+          driverHint: 'nvlddmkm.sys',
+          summary: 'Graphics driver nvlddmkm.sys froze briefly and recovered.',
+          rawMessage: 'Display driver nvlddmkm stopped responding.',
+        },
+        {
+          id: 'tdr-3',
+          timestamp: '2026-12-10T11:00:00.000Z',
+          source: 'display_tdr',
+          provider: 'Display',
+          eventId: 4101,
+          level: 'warning',
+          driverHint: 'nvlddmkm.sys',
+          summary: 'Graphics driver nvlddmkm.sys froze briefly and recovered.',
+          rawMessage: 'Display driver nvlddmkm stopped responding.',
+        },
+      ],
+      minidumps: [],
+    };
+
+    const scanDriverHealth = vi.fn().mockResolvedValue(repeatedCrashPayload);
+    const onJumpToDriver = vi.fn();
+    window.electronAPI = createMockElectronApi({ scanDriverHealth });
+    render(<Harness onJumpToDriver={onJumpToDriver} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('What To Do Next')).toBeInTheDocument();
+    });
+
+    // Shows plain-English grouped action card with direct update button
+    expect(screen.getByText(/Graphics driver froze 3 times/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Update NVIDIA GeForce RTX 4080/i }));
+    expect(onJumpToDriver).toHaveBeenCalledWith('drv-gpu-4080');
+
+    // Automatically focused Recent Crashes in Grouped mode showing 3× badge
+    await waitFor(() => {
+      expect(screen.getByText('3×')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Grouped \(1\)/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    // Clicking "See 3 Events" jumps to timeline view filtered to that culprit
+    fireEvent.click(screen.getByRole('button', { name: /See 3 Events/i }));
+    expect(screen.getByRole('button', { name: /Timeline \(3\)/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
   });
 });

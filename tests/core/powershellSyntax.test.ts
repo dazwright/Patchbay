@@ -1,0 +1,126 @@
+/**
+ * @fileoverview Regression tests validating every embedded/generated PowerShell
+ * script in `electron/` against static syntax hazards (such as `$var:` colon
+ * typos) and Windows PowerShell's native AST parser (`Parser::ParseFile`).
+ *
+ * Strictly offline and read-only — never executes any PowerShell payloads.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { describe, expect, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const driverHealth = require('../../electron/driverHealth.cjs');
+const diskCleaner = require('../../electron/diskCleaner.cjs');
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+function extractAllPowerShellScripts(): Array<{ name: string; script: string }> {
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'electron', 'main.cjs'), 'utf8');
+  const healthSrc = fs.readFileSync(path.join(REPO_ROOT, 'electron', 'driverHealth.cjs'), 'utf8');
+
+  const scanMatch = /const psScript = `([\s\S]*?)\r?\n  `;/.exec(mainSrc);
+  const elevMatch = /const elevatedScript = `([\s\S]*?)\r?\n`;/.exec(mainSrc);
+  const infMatch = /const psInfScript = `([\s\S]*?)\r?\n`;/.exec(mainSrc);
+  const restartMatch = /const psScript = `([\s\S]*?)\r?\n`;/.exec(healthSrc);
+
+  expect(scanMatch, 'scan-pc-drivers psScript should be extractable').not.toBeNull();
+  expect(elevMatch, 'install-windows-drivers elevatedScript should be extractable').not.toBeNull();
+  expect(infMatch, 'install-local-inf psInfScript should be extractable').not.toBeNull();
+  expect(restartMatch, 'restartPnpDevice psScript should be extractable').not.toBeNull();
+
+  const elevatedUnescaped = elevMatch![1].replace(/\\`/g, '`').replace(/\\\\/g, '\\');
+  const infSample = infMatch![1]
+    .replace(/\$\{safeInf\}/g, 'C:\\temp\\drv.inf')
+    .replace(/\$\{safeOut\}/g, 'C:\\temp\\out.txt')
+    .replace(/\$\{expectedInfSha256\}/g, 'a'.repeat(64))
+    .replace(/\\`/g, '`');
+  const restartSample = restartMatch![1]
+    .replace(/\$\{safeId\}/g, 'PCI\\VEN_8086&DEV_15F3\\0000')
+    .replace(/\$\{safeOut\}/g, 'C:\\temp\\out.txt')
+    .replace(/\\`/g, '`');
+
+  return [
+    { name: 'main.cjs::scan-pc-drivers', script: scanMatch![1] },
+    { name: 'main.cjs::install-windows-drivers', script: elevatedUnescaped },
+    { name: 'main.cjs::install-local-inf', script: infSample },
+    {
+      name: 'driverHealth.cjs::buildHealthScanPowerShellScript',
+      script: driverHealth.buildHealthScanPowerShellScript(30),
+    },
+    { name: 'driverHealth.cjs::restartPnpDevice', script: restartSample },
+    {
+      name: 'diskCleaner.cjs::buildDiskScanPowerShellScript',
+      script: diskCleaner.buildDiskScanPowerShellScript(),
+    },
+    {
+      name: 'diskCleaner.cjs::buildElevatedMeasureScript',
+      script: diskCleaner.buildElevatedMeasureScript({
+        resultJsonPath: 'C:\\Temp\\measure.json',
+        dirs: ['C:\\Windows\\Temp', 'C:\\Windows\\Minidump'],
+      }),
+    },
+    {
+      name: 'diskCleaner.cjs::buildElevatedCleanupScript',
+      script: diskCleaner.buildElevatedCleanupScript({
+        resultJsonPath: 'C:\\Temp\\result.json',
+        windowsTempDirs: ['C:\\Windows\\Temp'],
+        crashSystemDirs: ['C:\\Windows\\Minidump'],
+        windowsUpdateDirs: ['C:\\Windows\\SoftwareDistribution\\Download'],
+        staleDriverItems: [{ id: 'oem12.inf', publishedInfName: 'oem12.inf', sizeBytes: 1024 }],
+      }),
+    },
+  ];
+}
+
+describe('Embedded PowerShell script syntax & safety validation', () => {
+  it('contains no invalid PowerShell `$var:` drive-qualifier syntax in any generated script', () => {
+    const allowedScopes = new Set(['env', 'script', 'global', 'local', 'private', 'using', 'null']);
+    const scripts = extractAllPowerShellScripts();
+
+    for (const { name, script } of scripts) {
+      const badMatches = [...script.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*):/g)]
+        .map((m) => m[1])
+        .filter((v) => !allowedScopes.has(v.toLowerCase()));
+      expect(badMatches, `${name} had invalid $var: references`).toEqual([]);
+    }
+  });
+
+  it('passes native Windows PowerShell AST Parser::ParseFile with zero errors for every script', () => {
+    if (process.platform !== 'win32') return;
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-ps-ast-'));
+    try {
+      const scripts = extractAllPowerShellScripts();
+      for (let i = 0; i < scripts.length; i++) {
+        const { name, script } = scripts[i];
+        const psPath = path.join(tmpDir, `script-${i}.ps1`);
+        fs.writeFileSync(psPath, script, 'utf8');
+
+        const checker = [
+          `$tokens = $null`,
+          `$errors = $null`,
+          `[void][System.Management.Automation.Language.Parser]::ParseFile('${psPath.replace(/'/g, "''")}', [ref]$tokens, [ref]$errors)`,
+          `if ($errors.Count -gt 0) {`,
+          `  $errors | ForEach-Object { Write-Output "$($_.Extent.StartLineNumber): $($_.Message)" }`,
+          `  exit 1`,
+          `}`,
+          `Write-Output 'OK'`,
+        ].join('\n');
+
+        const encoded = Buffer.from(checker, 'utf16le').toString('base64');
+        const out = execFileSync('powershell.exe', ['-NoProfile', '-EncodedCommand', encoded], {
+          encoding: 'utf8',
+          windowsHide: true,
+        }).trim();
+        expect(out, `${name} should parse cleanly in PowerShell`).toBe('OK');
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

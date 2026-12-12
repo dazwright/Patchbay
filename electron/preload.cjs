@@ -51,7 +51,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   restartPnpDevice: (deviceId) => ipcRenderer.invoke('restart-pnp-device', deviceId),
 
   // Section 3: Disk Usage & Safe Cleaner
-  scanDiskUsage: () => ipcRenderer.invoke('scan-disk-usage'),
+  scanDiskUsage: (opts) => ipcRenderer.invoke('scan-disk-usage', opts),
   analyzeFolderUsage: (rootPath, opts) => ipcRenderer.invoke('analyze-folder-usage', rootPath, opts),
   runDiskCleanup: (request) => ipcRenderer.invoke('run-disk-cleanup', request),
   onDiskProgress: (callback) => subscribeChannel('disk-progress', callback),

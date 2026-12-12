@@ -4,6 +4,9 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [react()],
+  define: {
+    __ELECTRON_BUILD__: 'false',
+  },
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, '.'),

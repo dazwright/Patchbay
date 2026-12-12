@@ -242,7 +242,7 @@ export function getPreviewDiskScanPayload(): DiskScanPayload {
     {
       id: 'sdio_cache',
       title: 'Downloaded Driver Packs',
-      description: 'Offline driver pack archives saved by the Extra Driver Library.',
+      description: 'Downloaded driver installer packs saved by the Extra Driver Library.',
       riskTier: 'safe',
       requiresElevation: false,
       defaultSelected: false,
@@ -254,7 +254,7 @@ export function getPreviewDiskScanPayload(): DiskScanPayload {
         {
           id: 'DP_Video_nVIDIA-NT_25010.7z',
           label: 'DP_Video_nVIDIA-NT_25010.7z',
-          detail: 'Cached offline driver pack archive',
+          detail: 'Downloaded driver pack',
           sizeBytes: Math.round(690 * MB),
           itemCount: 1,
           lastModified: '2026-11-18T12:00:00.000Z',
@@ -276,8 +276,8 @@ export function getPreviewDiskScanPayload(): DiskScanPayload {
     },
     {
       id: 'crash_dumps_wer',
-      title: 'Crash Reports & Error Dumps',
-      description: 'Old Windows Error Reporting logs and crash dump files.',
+      title: 'Crash & Error Reports',
+      description: 'Old Windows error logs and Blue Screen crash files.',
       riskTier: 'safe',
       requiresElevation: true,
       defaultSelected: false,
@@ -288,12 +288,12 @@ export function getPreviewDiskScanPayload(): DiskScanPayload {
         'C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportArchive',
       ],
       safetyNote:
-        'Safe to remove. Clearing system crash dumps will also clear older crash files shown in PC Health.',
+        'Safe to remove. Clearing these will also remove older crash reports shown in PC Health.',
     },
     {
       id: 'windows_update_cache',
       title: 'Windows Update Download Cache',
-      description: 'Cached Windows Update installer files stored in SoftwareDistribution.',
+      description: 'Old Windows Update installer files that Windows downloaded earlier.',
       riskTier: 'elevated',
       requiresElevation: true,
       defaultSelected: false,
@@ -305,8 +305,9 @@ export function getPreviewDiskScanPayload(): DiskScanPayload {
     },
     {
       id: 'gpu_shader_cache',
-      title: 'Graphics Shader Cache',
-      description: 'Cached graphics shaders saved by DirectX, NVIDIA, AMD, and Intel drivers.',
+      title: 'Graphics & Game Cache',
+      description:
+        'Temporary graphics files saved by your video card and games to speed up loading.',
       riskTier: 'safe',
       requiresElevation: false,
       defaultSelected: false,
@@ -317,7 +318,7 @@ export function getPreviewDiskScanPayload(): DiskScanPayload {
         'C:\\Users\\Demo\\AppData\\Local\\NVIDIA\\DXCache',
       ],
       safetyNote:
-        'Safe to remove. Games and graphics apps rebuild shaders automatically the next time they run.',
+        'Safe to remove. Games and apps rebuild these files automatically the next time you open them.',
     },
   ];
 
@@ -353,6 +354,12 @@ export function getPreviewDiskScanPayload(): DiskScanPayload {
     warnings: [
       'Preview mode: showing sample storage data. Open the PatchBay Windows app to scan your actual drives.',
     ],
+    scanStats: {
+      durationMs: 1420,
+      foldersChecked: 14,
+      filesScanned: 540,
+      skippedEntries: 0,
+    },
   };
 }
 
@@ -369,6 +376,7 @@ export function getPreviewFolderUsage(rootPath: string): FolderUsageNode {
     sizeBytes: Math.round(486 * GB),
     fileCount: 142310,
     skippedCount: 4,
+    durationMs: 3200,
     children: [
       {
         name: 'Program Files',

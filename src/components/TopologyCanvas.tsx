@@ -14,7 +14,7 @@
  */
 
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { Cpu, Check, Terminal, Link2 } from 'lucide-react';
+import { Cpu, Check, Terminal, Link2, AlertTriangle, RotateCw } from 'lucide-react';
 import { DriverItem, SystemSpecs, UpdateSeverity } from '../types/driver';
 import { getPlainCategoryLabel } from '../services/hardwareScanner';
 
@@ -504,28 +504,60 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
 
         {/* Tiered Hardware Bus Topology Grid */}
         {visibleDrivers.length === 0 ? (
-          <div className="relative z-10 my-auto flex flex-col items-center justify-center text-center py-10 px-6 bg-[#0A131F]/90 border border-emerald-500/30 rounded-lg max-w-md mx-auto">
-            <div className="w-10 h-10 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-[#34D399] mb-3">
-              <Check className="w-5 h-5" />
+          isScanning && drivers.length === 0 ? (
+            <div className="relative z-10 my-auto flex flex-col items-center justify-center text-center py-10 px-6 bg-[#0A131F]/90 border border-sky-500/30 rounded-lg max-w-md mx-auto">
+              <div className="w-10 h-10 rounded-full bg-sky-500/15 border border-sky-500/40 flex items-center justify-center text-[#38BDF8] mb-3">
+                <RotateCw className="w-5 h-5 animate-spin" />
+              </div>
+              <div className="text-sm font-semibold text-[#38BDF8]">
+                Scanning Your PC Hardware...
+              </div>
+              <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                Reading your installed Windows drivers and checking Microsoft Update and the driver library for newer versions.
+              </p>
             </div>
-            <div className="text-sm font-semibold text-[#34D399]">
-              {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
-                ? `Found ${drivers.length} Installed Drivers`
-                : `All ${drivers.length} Drivers Are Up to Date`}
-            </div>
-            <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-              {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
-                ? `We couldn't reach Microsoft's update servers right now (${specs.wuaError || 'offline'}). Check your internet connection or click below to view your installed devices.`
-                : 'Everything looks good — no newer driver updates were found for your PC. You can view all installed devices below.'}
-            </p>
-            <button
-              type="button"
-              onClick={() => onToggleShowUpToDate(true)}
-              className="mt-4 px-3.5 py-1.5 rounded text-xs font-semibold bg-[#0B1624] border border-sky-500/35 hover:border-[#38BDF8] text-[#38BDF8] transition-colors cursor-pointer"
+          ) : drivers.length === 0 ? (
+            <div
+              role="alert"
+              className="relative z-10 my-auto flex flex-col items-center justify-center text-center py-10 px-6 bg-[#0A131F]/90 border border-amber-500/35 rounded-lg max-w-md mx-auto"
             >
-              Show all {drivers.length} devices
-            </button>
-          </div>
+              <div className="w-10 h-10 rounded-full bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-[#FBBF24] mb-3">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="text-sm font-semibold text-[#FBBF24]">
+                {specs.wuaStatus === 'unavailable' || specs.wuaError
+                  ? "Driver Scan Couldn't Complete"
+                  : 'No Drivers Detected'}
+              </div>
+              <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                {specs.wuaError ||
+                  "Windows didn't return any installed driver records. Try clicking the rescan button in the top bar."}
+              </p>
+            </div>
+          ) : (
+            <div className="relative z-10 my-auto flex flex-col items-center justify-center text-center py-10 px-6 bg-[#0A131F]/90 border border-emerald-500/30 rounded-lg max-w-md mx-auto">
+              <div className="w-10 h-10 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-[#34D399] mb-3">
+                <Check className="w-5 h-5" />
+              </div>
+              <div className="text-sm font-semibold text-[#34D399]">
+                {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
+                  ? `Found ${drivers.length} Installed Drivers`
+                  : `All ${drivers.length} Drivers Are Up to Date`}
+              </div>
+              <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                {specs.wuaStatus === 'unavailable' && specs.catalogStatus === 'unavailable' && !specs.sdioScanRan
+                  ? `We couldn't reach Microsoft's update servers right now (${specs.wuaError || 'offline'}). Check your internet connection or click below to view your installed devices.`
+                  : 'Everything looks good — no newer driver updates were found for your PC. You can view all installed devices below.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => onToggleShowUpToDate(true)}
+                className="mt-4 px-3.5 py-1.5 rounded text-xs font-semibold bg-[#0B1624] border border-sky-500/35 hover:border-[#38BDF8] text-[#38BDF8] transition-colors cursor-pointer"
+              >
+                Show all {drivers.length} devices
+              </button>
+            </div>
+          )
         ) : (
           <div className="relative z-10 flex flex-col gap-7 my-auto py-1">
             {tiers.map((tierDrivers, tierIdx) => (

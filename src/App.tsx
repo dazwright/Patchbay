@@ -88,6 +88,7 @@ export default function App() {
           controller={driverHealth}
           specs={driverUpdates.specs}
           driverCount={driverUpdates.drivers.length}
+          drivers={driverUpdates.drivers}
           onJumpToUpdates={() => setActiveSection('updates')}
           onJumpToDriver={handleJumpToDriver}
         />

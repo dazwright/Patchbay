@@ -102,7 +102,7 @@ export const CleanupPreviewModal: React.FC<CleanupPreviewModalProps> = ({
               <div className="text-xs font-semibold text-slate-200">Estimated space to free up</div>
               <div className="text-[11px] text-slate-400">
                 {dryRunResult?.dryRun
-                  ? 'Verified by live dry-run preview'
+                  ? 'Verified by cleanup preview'
                   : 'Files currently open by Windows or apps will be safely skipped'}
               </div>
             </div>
@@ -161,7 +161,7 @@ export const CleanupPreviewModal: React.FC<CleanupPreviewModalProps> = ({
               <div className="rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 px-3.5 py-2.5 flex items-start gap-2.5 text-sky-100">
                 <Lock className="w-4 h-4 text-[#38BDF8] shrink-0 mt-0.5" />
                 <span>
-                  Windows will show one <strong>Administrator (UAC) prompt</strong> to clean system
+                  You&apos;ll see one <strong>Windows administrator prompt</strong> to clean system
                   folders safely.
                 </span>
               </div>

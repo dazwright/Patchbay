@@ -206,7 +206,7 @@ export interface ElectronAPI {
   runWingetUpgrade: (command: string) => Promise<boolean>;
   scanDriverHealth: (opts?: { lookbackDays?: number }) => Promise<DriverHealthScanPayload>;
   restartPnpDevice: (deviceId: string) => Promise<RestartDeviceResult>;
-  scanDiskUsage: () => Promise<DiskScanPayload>;
+  scanDiskUsage: (opts?: { includeAdminFolders?: boolean }) => Promise<DiskScanPayload>;
   analyzeFolderUsage: (
     rootPath: string,
     opts?: { maxDepth?: number }
@@ -216,6 +216,9 @@ export interface ElectronAPI {
 }
 
 declare global {
+  /** Compile-time Vite constant (`true` during `vite build --mode electron`). */
+  const __ELECTRON_BUILD__: boolean;
+
   interface Window {
     electronAPI?: ElectronAPI;
   }

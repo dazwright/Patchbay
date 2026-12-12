@@ -895,18 +895,13 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
             );
           }
         } else {
-          // HTTPS WebSeed unavailable or unsafe/missing INF path -> queue elevated SDIO engine fallback.
-          sdioOnlineTargets.push({
-            updateId: st.updateId,
-            title: st.name,
-            packName: st.packName || 'Extra Driver Library package',
-          });
-          emitPatchProgress({
-            type: 'node',
-            target: st.updateId,
-            status: 'downloading',
-            message: `Using backup download method for ${st.name}...`,
-          });
+          // Never run a broad unattended SDIO install that could touch unselected devices.
+          recordPreFailure(
+            st,
+            !safeInfPath
+              ? `Couldn't verify the driver file path inside ${st.packName || 'the driver package'} for ${st.name}.`
+              : `Couldn't download ${st.packName || 'the driver package'} for ${st.name} over HTTPS. Check your connection or open the SDIO app directly.`
+          );
         }
       }
     }
@@ -999,7 +994,7 @@ function Invoke-PnpUtilPackage([string]$extractDir, [string]$uid, [string]$title
 
   $cleanOut = ($pnpOut -replace '\s+', ' ').Trim()
   if ($cleanOut.Length -gt 220) { $cleanOut = $cleanOut.Substring(0, 220) + '...' }
-  $msg = "Couldn't install $title (error code $pnpCode: $cleanOut)"
+  $msg = "Couldn't install $title (error code $($pnpCode): $cleanOut)"
   Write-JobLog "NODE|$uid|failed|$msg"
   return [PSCustomObject]@{ ok = $false; reboot = $false; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $sha; message = $msg } }
 }
@@ -1554,16 +1549,19 @@ ipcMain.handle('restart-pnp-device', async (_event, deviceId) => {
 // IPC Handlers: Section 3 (Disk Usage & Safe Cleaner)
 // ---------------------------------------------------------------------------
 
-ipcMain.handle('scan-disk-usage', async () => {
+ipcMain.handle('scan-disk-usage', async (_event, opts = {}) => {
   const sdioStatus = sdio.getSdioStatus(app);
   return diskCleaner.scanDiskUsage({
     sdioDriversDir: sdioStatus?.driversDir || null,
+    includeAdminFolders: Boolean(opts?.includeAdminFolders),
+    runElevatedScript: runElevatedPowerShellScript,
   });
 });
 
 ipcMain.handle('analyze-folder-usage', async (_event, rootPath, opts = {}) => {
-  return diskCleaner.analyzeFolderUsage(rootPath, {
+  return diskCleaner.analyzeFolderUsageAsync(rootPath, {
     maxDepth: opts?.maxDepth,
+    onProgress: (ev) => emitRendererEvent('disk-progress', ev),
   });
 });
 

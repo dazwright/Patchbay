@@ -390,6 +390,41 @@ describe('electron/diskCleaner.cjs safe filesystem operations (offline temp sand
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('analyzes folders asynchronously with live progress and explicit truncation flags when a cap is reached', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-async-usage-'));
+    try {
+      fs.mkdirSync(path.join(root, 'alpha'));
+      fs.mkdirSync(path.join(root, 'beta'));
+      fs.writeFileSync(path.join(root, 'alpha', 'a1.bin'), Buffer.alloc(1200));
+      fs.writeFileSync(path.join(root, 'alpha', 'a2.bin'), Buffer.alloc(800));
+      fs.writeFileSync(path.join(root, 'beta', 'b1.bin'), Buffer.alloc(500));
+
+      const progress: Array<{ type: string; message: string }> = [];
+      const fullTree = await diskCleaner.analyzeFolderUsageAsync(root, {
+        maxDepth: 2,
+        onProgress: (ev: { type: string; message: string }) => progress.push(ev),
+      });
+
+      expect(fullTree).not.toBeNull();
+      expect(fullTree.sizeBytes).toBe(2500);
+      expect(fullTree.fileCount).toBe(3);
+      expect(fullTree.truncated).toBeUndefined();
+      expect(typeof fullTree.durationMs).toBe('number');
+      expect(progress.some((p) => p.type === 'complete')).toBe(true);
+
+      // Enforcing a tiny entry cap MUST flag truncated=true rather than silently truncating
+      const cappedTree = await diskCleaner.analyzeFolderUsageAsync(root, {
+        maxDepth: 2,
+        maxEntries: 2,
+      });
+      expect(cappedTree).not.toBeNull();
+      expect(cappedTree.truncated).toBe(true);
+      expect(cappedTree.truncatedReason).toBe('entry_limit');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('electron/diskCleaner.cjs elevated script & end-to-end mocked workflows', () => {
@@ -413,6 +448,127 @@ describe('electron/diskCleaner.cjs elevated script & end-to-end mocked workflows
     expect(script).toContain('oem42.inf');
     expect(script).not.toContain('bad.inf');
     expect(script).not.toContain('System32');
+  });
+
+  it('generates strictly read-only elevated measurement PowerShell and merges admin-scanned locked folders', async () => {
+    const measureScript = diskCleaner.buildElevatedMeasureScript({
+      resultJsonPath: 'C:\\Temp\\measure.json',
+      dirs: ['C:\\Windows\\Temp', 'C:\\Windows\\System32'],
+      env: MOCK_WIN_ENV,
+    });
+    expect(measureScript).toContain('C:\\Windows\\Temp');
+    expect(measureScript).not.toContain('System32');
+    expect(measureScript).toContain('ReparsePoint');
+    expect(measureScript).not.toMatch(/::Delete|Remove-Item|Stop-Service|pnputil/i);
+
+    const lockedWinTemp = 'C:\\Windows\\Temp';
+    const mockPs = vi.fn().mockResolvedValue({
+      volumes: [],
+      activeInfs: ['oem1.inf'],
+      pnputilText: '',
+      repoSizes: {},
+      recycleBin: { bytes: 0, itemCount: 0, warning: null },
+      warnings: [],
+    });
+    const mockMeasureDir = vi.fn().mockImplementation((dir: string) => {
+      if (dir.toLowerCase() === lockedWinTemp.toLowerCase()) {
+        return {
+          exists: true,
+          bytes: 0,
+          itemCount: 0,
+          skippedCount: 1,
+          accessDenied: true,
+          items: [],
+          warning: `Administrator permission is needed to inspect ${lockedWinTemp}.`,
+        };
+      }
+      return {
+        exists: false,
+        bytes: 0,
+        itemCount: 0,
+        skippedCount: 0,
+        accessDenied: false,
+        items: [],
+        warning: null,
+      };
+    });
+
+    const overridePaths = {
+      user_temp: [],
+      windows_temp: [lockedWinTemp],
+      sdio_cache: [],
+      crash_dumps_wer_user: [],
+      crash_dumps_wer_system: [],
+      windows_update_cache: [],
+      gpu_shader_cache: [],
+    };
+
+    // 1. Standard non-elevated scan flags hasLockedFolders=true
+    const standard = await diskCleaner.scanDiskUsage({
+      platform: 'win32',
+      env: MOCK_WIN_ENV,
+      overridePaths,
+      execPowerShell: mockPs,
+      measureDir: mockMeasureDir,
+    });
+    expect(standard.hasLockedFolders).toBe(true);
+    expect(standard.adminScanUsed).toBeUndefined();
+
+    // 2. On-demand admin scan merges exact bytes and clears locked state
+    const elevatedMeasure = vi.fn().mockImplementation(async (scriptPath: string) => {
+      const outPath = path.join(path.dirname(scriptPath), 'measure.json');
+      fs.writeFileSync(
+        outPath,
+        JSON.stringify({
+          results: {
+            [diskCleaner.normalizeComparePath(lockedWinTemp)]: {
+              bytes: 52428800,
+              itemCount: 42,
+              skippedCount: 0,
+              truncated: false,
+            },
+          },
+        }),
+        'utf8'
+      );
+      return { error: null, stderr: '', canceled: false };
+    });
+
+    const elevated = await diskCleaner.scanDiskUsage({
+      platform: 'win32',
+      env: MOCK_WIN_ENV,
+      overridePaths,
+      includeAdminFolders: true,
+      execPowerShell: mockPs,
+      measureDir: mockMeasureDir,
+      runElevatedScript: elevatedMeasure,
+    });
+
+    expect(elevatedMeasure).toHaveBeenCalledTimes(1);
+    expect(elevated.adminScanUsed).toBe(true);
+    expect(elevated.hasLockedFolders).toBe(false);
+    const wt = elevated.categories.find((c: { id: string }) => c.id === 'windows_temp');
+    expect(wt.reclaimableBytes).toBe(52428800);
+    expect(wt.itemCount).toBe(42);
+    expect(wt.warning).toBeUndefined();
+
+    // 3. Canceled UAC keeps locked state intact and adds honest warning
+    const canceledScan = await diskCleaner.scanDiskUsage({
+      platform: 'win32',
+      env: MOCK_WIN_ENV,
+      overridePaths,
+      includeAdminFolders: true,
+      execPowerShell: mockPs,
+      measureDir: mockMeasureDir,
+      runElevatedScript: vi.fn().mockResolvedValue({
+        error: new Error('canceled'),
+        stderr: '1223',
+        canceled: true,
+      }),
+    });
+    expect(canceledScan.hasLockedFolders).toBe(true);
+    expect(canceledScan.adminScanUsed).toBeUndefined();
+    expect(canceledScan.warnings.some((w: string) => /canceled/i.test(w))).toBe(true);
   });
 
   it('returns unavailable on non-Windows platforms', async () => {
@@ -493,6 +649,10 @@ describe('electron/diskCleaner.cjs elevated script & end-to-end mocked workflows
       expect(scan.status).toBe('ok');
       expect(scan.volumes).toHaveLength(1);
       expect(scan.categories).toHaveLength(8);
+      expect(scan.scanStats).toBeDefined();
+      expect(scan.scanStats.foldersChecked).toBeGreaterThanOrEqual(5);
+      expect(scan.scanStats.filesScanned).toBeGreaterThanOrEqual(4);
+      expect(typeof scan.scanStats.durationMs).toBe('number');
       const staleCat = scan.categories.find((c: { id: string }) => c.id === 'stale_driver_store');
       expect(staleCat.itemCount).toBe(1);
       expect(staleCat.reclaimableBytes).toBe(50000);

@@ -9,6 +9,9 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: isElectron ? './' : '/',
+    define: {
+      __ELECTRON_BUILD__: JSON.stringify(isElectron),
+    },
     plugins: [
       react(),
       tailwindcss(),

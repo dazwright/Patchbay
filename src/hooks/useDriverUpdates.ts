@@ -65,18 +65,38 @@ export interface DriverUpdatesModalState {
 
 export function useDriverUpdates() {
   const isElectron = typeof window !== 'undefined' && !!window.electronAPI?.isElectron;
+  const allowBrowserPreview = !__ELECTRON_BUILD__ && !isElectron;
 
   const [specs, setSpecs] = useState<SystemSpecs>(() => {
-    if (!isElectron) {
-      try {
-        const saved = localStorage.getItem(STORAGE_SPECS_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (parsed && parsed.osBuild && parsed.busClockMhz) return parsed;
-        }
-      } catch {
-        // Ignore corrupt/restricted localStorage entries.
+    if (!allowBrowserPreview) {
+      return {
+        osName: 'Windows',
+        osBuild: isElectron ? 'Detecting Windows...' : 'Windows (Desktop bridge unavailable)',
+        cpuName: isElectron ? 'Detecting processor...' : 'Desktop bridge unavailable',
+        cpuCores: 0,
+        busClockMhz: '—',
+        systemMemory: '—',
+        gpuName: '—',
+        motherboard: isElectron ? 'Detecting motherboard...' : '—',
+        biosVersion: '—',
+        lastScanDate: '—',
+        hardwareProbedViaBrowser: false,
+        wuaStatus: isElectron ? 'ok' : 'unavailable',
+        catalogStatus: isElectron ? undefined : 'unavailable',
+        wuaError: isElectron
+          ? undefined
+          : 'Desktop bridge unavailable. Restart the PatchBay Windows app to scan your PC.',
+      };
+    }
+
+    try {
+      const saved = localStorage.getItem(STORAGE_SPECS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.osBuild && parsed.busClockMhz) return parsed;
       }
+    } catch {
+      // Ignore corrupt/restricted localStorage entries.
     }
     const probed = detectBrowserHardware();
     return {
@@ -91,23 +111,24 @@ export function useDriverUpdates() {
       biosVersion: probed.biosVersion || 'BIOS 1.2.0.2',
       lastScanDate: probed.lastScanDate || '00:00:00',
       hardwareProbedViaBrowser: true,
-      wuaStatus: isElectron ? 'ok' : 'preview',
+      wuaStatus: 'preview',
     };
   });
 
   const [drivers, setDrivers] = useState<DriverItem[]>(() => {
-    if (!isElectron) {
-      try {
-        const saved = localStorage.getItem(STORAGE_DRIVERS_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].busLane) return parsed;
-        }
-      } catch {
-        // Ignore storage errors in web preview.
-      }
+    if (!allowBrowserPreview) {
+      return [];
     }
-    return isElectron ? [] : getInitialDrivers(specs.gpuName);
+    try {
+      const saved = localStorage.getItem(STORAGE_DRIVERS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].busLane) return parsed;
+      }
+    } catch {
+      // Ignore storage errors in web preview.
+    }
+    return getInitialDrivers(specs.gpuName);
   });
 
   const [selectedNodeId, setSelectedNodeId] = useState<string>(() => drivers[0]?.id || '');
@@ -124,14 +145,14 @@ export function useDriverUpdates() {
 
   // Persist hardware topology locally only in browser preview mode.
   useEffect(() => {
-    if (isElectron) return;
+    if (!allowBrowserPreview) return;
     try {
       localStorage.setItem(STORAGE_SPECS_KEY, JSON.stringify(specs));
       localStorage.setItem(STORAGE_DRIVERS_KEY, JSON.stringify(drivers));
     } catch {
       // Ignore storage quota errors.
     }
-  }, [specs, drivers, isElectron]);
+  }, [specs, drivers, allowBrowserPreview]);
 
   // Always resolve `selectedNode` to an active driver entry when available.
   const selectedNode = useMemo(
@@ -155,25 +176,24 @@ export function useDriverUpdates() {
         data.sdioMatchesByDeviceKey || {},
         data.sdioExpertByDeviceKey || {}
       );
-      if (parsedDrivers.length > 0) {
-        setDrivers(parsedDrivers);
-        setSelectedNodeId((prev) =>
-          parsedDrivers.some((d) => d.id === prev) ? prev : parsedDrivers[0].id
-        );
-      }
+      setDrivers(parsedDrivers);
+      setSelectedNodeId((prev) =>
+        parsedDrivers.some((d) => d.id === prev) ? prev : parsedDrivers[0]?.id || ''
+      );
       if (data.sdioStatus) {
         setExpertMode(data.sdioStatus.expertMode);
       }
       setSpecs((prev) => ({
         ...prev,
-        osName: data.os || prev.osName,
-        osBuild: data.os || prev.osBuild,
-        cpuName: data.cpu || prev.cpuName,
-        systemMemory: data.memoryGb ? `${data.memoryGb} GB RAM` : prev.systemMemory,
-        gpuName: data.gpu || prev.gpuName,
-        motherboard: data.motherboard || prev.motherboard,
-        biosVersion: data.bios || prev.biosVersion,
+        osName: data.os || 'Windows',
+        osBuild: data.os || 'Windows',
+        cpuName: data.cpu || 'Unknown Processor',
+        systemMemory: data.memoryGb ? `${data.memoryGb} GB RAM` : 'Unknown RAM',
+        gpuName: data.gpu || 'Unknown Graphics Adapter',
+        motherboard: data.motherboard || 'Unknown Motherboard',
+        biosVersion: data.bios || 'Unknown BIOS',
         lastScanDate: new Date().toLocaleTimeString('en-US', { hour12: false }),
+        hardwareProbedViaBrowser: false,
         importedCustomFile: `Windows Scan (${data.hostname || 'This PC'})`,
         wuaStatus: data.wuaStatus || 'ok',
         wuaError: data.wuaError || undefined,
@@ -188,7 +208,13 @@ export function useDriverUpdates() {
     } catch (err) {
       setSpecs((prev) => ({
         ...prev,
+        osBuild: prev.osBuild === 'Detecting Windows...' ? 'Windows' : prev.osBuild,
+        cpuName: prev.cpuName === 'Detecting processor...' ? 'Hardware scan failed' : prev.cpuName,
+        motherboard:
+          prev.motherboard === 'Detecting motherboard...' ? 'Unable to read motherboard info' : prev.motherboard,
+        hardwareProbedViaBrowser: false,
         wuaStatus: 'unavailable',
+        catalogStatus: 'unavailable',
         wuaError: err instanceof Error ? err.message : "Couldn't complete the driver scan.",
       }));
       return false;
@@ -241,6 +267,16 @@ export function useDriverUpdates() {
     if (isElectron) {
       await runNativeElectronScan();
       await runAutoSdioCheck();
+      return;
+    }
+
+    if (__ELECTRON_BUILD__) {
+      setSpecs((prev) => ({
+        ...prev,
+        wuaStatus: 'unavailable',
+        catalogStatus: 'unavailable',
+        wuaError: 'Desktop bridge unavailable. Restart the PatchBay Windows app to scan your PC.',
+      }));
       return;
     }
 

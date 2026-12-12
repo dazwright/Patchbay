@@ -1,20 +1,31 @@
 /**
- * @fileoverview Filterable Windows Event Log crash & TDR reset timeline for Section 02.
+ * @fileoverview Filterable & groupable Windows Event Log crash & TDR reset timeline
+ * for Section 02 (Driver Health & Stability).
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Layers,
+  List,
   Search,
 } from 'lucide-react';
 import type { DriverCrashEvent, DriverCrashSource } from '../../types/health';
+import { groupCrashEvents } from '../../services/driverHealthService';
+
+export interface ExternalCrashFilter {
+  source: 'all' | DriverCrashSource;
+  query: string;
+  token: number;
+}
 
 interface CrashEventsPanelProps {
   events: DriverCrashEvent[];
   lookbackDays: number;
+  externalFilter?: ExternalCrashFilter | null;
   onJumpToDriver: (driverId: string) => void;
 }
 
@@ -52,11 +63,22 @@ function formatEventTime(iso: string): string {
 export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
   events,
   lookbackDays,
+  externalFilter,
   onJumpToDriver,
 }) => {
   const [selectedSource, setSelectedSource] = useState<'all' | DriverCrashSource>('all');
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedGroupKey, setExpandedGroupKey] = useState<string | null>(null);
+  const [showAllInGroup, setShowAllInGroup] = useState<Record<string, boolean>>({});
+  const [viewModeOverride, setViewModeOverride] = useState<'grouped' | 'timeline' | null>(null);
+
+  useEffect(() => {
+    if (!externalFilter) return;
+    setSelectedSource(externalFilter.source);
+    setQuery(externalFilter.query);
+    setViewModeOverride('timeline');
+  }, [externalFilter]);
 
   const sourceCounts = useMemo(() => {
     const counts = new Map<DriverCrashSource, number>();
@@ -66,20 +88,25 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
     return counts;
   }, [events]);
 
-  const availableSources = useMemo(
-    () => Array.from(sourceCounts.keys()),
-    [sourceCounts]
-  );
+  const availableSources = useMemo(() => Array.from(sourceCounts.keys()), [sourceCounts]);
 
   const filteredEvents = useMemo(() => {
     const q = query.trim().toLowerCase();
     return events.filter((ev) => {
       if (selectedSource !== 'all' && ev.source !== selectedSource) return false;
       if (!q) return true;
-      const haystack = `${ev.provider} ${ev.eventId} ${ev.driverHint ?? ''} ${ev.deviceId ?? ''} ${ev.summary} ${ev.rawMessage}`.toLowerCase();
+      const haystack =
+        `${ev.provider} ${ev.eventId} ${ev.driverHint ?? ''} ${ev.deviceId ?? ''} ${ev.summary} ${ev.rawMessage}`.toLowerCase();
       return haystack.includes(q);
     });
   }, [events, selectedSource, query]);
+
+  const groupedEvents = useMemo(() => groupCrashEvents(filteredEvents), [filteredEvents]);
+
+  // Default to Grouped mode whenever repeating events collapse into fewer groups;
+  // stay in Timeline mode when every event is already unique.
+  const hasDuplicates = groupedEvents.length < filteredEvents.length;
+  const viewMode = viewModeOverride ?? (hasDuplicates ? 'grouped' : 'timeline');
 
   if (events.length === 0) {
     return (
@@ -98,7 +125,7 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Filter & Search Bar */}
+      {/* Filter, View Mode & Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <button
@@ -128,23 +155,189 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
           ))}
         </div>
 
-        <label className="relative flex items-center min-w-[200px] flex-1 sm:flex-none sm:w-72">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search crashes or driver names..."
-            aria-label="Filter crash events"
-            className="w-full h-8 pl-8 pr-3 rounded border border-sky-500/20 bg-[#070D14] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#38BDF8]"
-          />
-        </label>
+        <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-none justify-end">
+          {/* Grouped vs All Events Toggle */}
+          <div
+            role="group"
+            aria-label="Crash list view mode"
+            className="h-8 p-0.5 inline-flex items-center rounded border border-sky-500/20 bg-[#070D14] text-xs shrink-0"
+          >
+            <button
+              type="button"
+              aria-pressed={viewMode === 'grouped'}
+              onClick={() => setViewModeOverride('grouped')}
+              className={`h-full px-2.5 inline-flex items-center gap-1.5 rounded transition-colors cursor-pointer ${
+                viewMode === 'grouped'
+                  ? 'bg-[#38BDF8]/20 text-[#38BDF8] font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Grouped ({groupedEvents.length})</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'timeline'}
+              onClick={() => setViewModeOverride('timeline')}
+              className={`h-full px-2.5 inline-flex items-center gap-1.5 rounded transition-colors cursor-pointer ${
+                viewMode === 'timeline'
+                  ? 'bg-[#38BDF8]/20 text-[#38BDF8] font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span>Timeline ({filteredEvents.length})</span>
+            </button>
+          </div>
+
+          <label className="relative flex items-center min-w-[180px] flex-1 sm:flex-none sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search crashes or driver names..."
+              aria-label="Filter crash events"
+              className="w-full h-8 pl-8 pr-3 rounded border border-sky-500/20 bg-[#070D14] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#38BDF8]"
+            />
+          </label>
+        </div>
       </div>
 
       {/* Event Stream */}
       {filteredEvents.length === 0 ? (
         <div className="rounded-lg border border-sky-500/15 bg-[#070D14]/70 px-4 py-8 text-center text-xs text-slate-400">
           No crash events match your current filter or search.
+        </div>
+      ) : viewMode === 'grouped' ? (
+        <div className="space-y-2.5">
+          {groupedEvents.map((grp) => {
+            const isGroupExpanded = expandedGroupKey === grp.key;
+            const visibleList = showAllInGroup[grp.key] ? grp.events : grp.events.slice(0, 10);
+
+            return (
+              <div
+                key={grp.key}
+                className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 overflow-hidden"
+              >
+                <div className="p-3.5 flex flex-wrap items-start justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedGroupKey(isGroupExpanded ? null : grp.key)}
+                    aria-expanded={isGroupExpanded}
+                    className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer"
+                  >
+                    {isGroupExpanded ? (
+                      <ChevronDown className="w-4 h-4 text-[#38BDF8] mt-0.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+                    )}
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${LEVEL_BADGE_CLASSES[grp.level]}`}
+                        >
+                          {SOURCE_LABELS[grp.source]}
+                        </span>
+                        <span className="font-mono text-[11px] font-bold text-white bg-sky-500/15 border border-sky-500/35 px-2 py-0.5 rounded tabular-nums">
+                          {`${grp.count}×`}
+                        </span>
+                        <span className="font-mono text-[11px] text-sky-300 bg-[#070D14] border border-sky-500/25 px-2 py-0.5 rounded">
+                          {grp.culpritLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-200 leading-relaxed">{grp.sampleSummary}</p>
+                    </div>
+                  </button>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {grp.matchedDriverId && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToDriver(grp.matchedDriverId!)}
+                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <span>View Driver</span>
+                        <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    )}
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      Latest: {formatEventTime(grp.latestTimestamp)}
+                    </span>
+                  </div>
+                </div>
+
+                {isGroupExpanded && (
+                  <div className="px-4 pb-3.5 pt-2.5 border-t border-sky-500/15 bg-[#070D14]/75 space-y-2">
+                    <div className="text-[11px] text-slate-400">
+                      Showing {visibleList.length} of {grp.events.length} recorded occurrences:
+                    </div>
+                    {visibleList.map((ev) => {
+                      const isRowExpanded = expandedId === ev.id;
+                      return (
+                        <div
+                          key={ev.id}
+                          className="rounded border border-sky-500/15 bg-[#050A10]/80 overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(isRowExpanded ? null : ev.id)}
+                            aria-expanded={isRowExpanded}
+                            className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs hover:bg-sky-500/5 cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              {isRowExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              )}
+                              <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                                Event {ev.eventId}
+                              </span>
+                              <span className="text-slate-200 truncate">{ev.summary}</span>
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                              {formatEventTime(ev.timestamp)}
+                            </span>
+                          </button>
+                          {isRowExpanded && (
+                            <div className="px-3 pb-3 pt-1.5 border-t border-sky-500/10 space-y-1.5">
+                              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
+                                <span>
+                                  Source:{' '}
+                                  <strong className="font-mono text-slate-200">{ev.provider}</strong>
+                                </span>
+                                {ev.deviceId && (
+                                  <span className="break-all">
+                                    Device ID:{' '}
+                                    <strong className="font-mono text-sky-300">{ev.deviceId}</strong>
+                                  </span>
+                                )}
+                              </div>
+                              <pre className="font-mono text-[11px] text-slate-300 bg-[#070D14] border border-sky-500/15 rounded p-2.5 whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
+                                {ev.rawMessage || 'No additional details recorded by Windows.'}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {grp.events.length > 10 && !showAllInGroup[grp.key] && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShowAllInGroup((prev) => ({ ...prev, [grp.key]: true }))
+                        }
+                        className="text-xs font-semibold text-[#38BDF8] hover:underline cursor-pointer"
+                      >
+                        Show all {grp.events.length} occurrences
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div className="space-y-2">
@@ -205,14 +398,20 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                   <div className="px-4 pb-3.5 pt-2.5 border-t border-sky-500/15 bg-[#070D14]/75 space-y-2">
                     <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400">
                       <span>
-                        Source: <strong className="font-mono text-[11px] text-slate-200">{ev.provider}</strong>
+                        Source:{' '}
+                        <strong className="font-mono text-[11px] text-slate-200">
+                          {ev.provider}
+                        </strong>
                       </span>
                       <span>
                         Severity: <strong className="text-slate-200 capitalize">{ev.level}</strong>
                       </span>
                       {ev.deviceId && (
                         <span className="break-all">
-                          Device ID: <strong className="font-mono text-[11px] text-sky-300">{ev.deviceId}</strong>
+                          Device ID:{' '}
+                          <strong className="font-mono text-[11px] text-sky-300">
+                            {ev.deviceId}
+                          </strong>
                         </span>
                       )}
                     </div>

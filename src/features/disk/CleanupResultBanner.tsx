@@ -93,7 +93,7 @@ export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
             <div className="font-semibold">
               {isPreview ? (
                 <>
-                  Dry-run preview complete:{' '}
+                  Preview complete:{' '}
                   <span className="font-mono tabular-nums">
                     {formatBytes(activeResult.totalBytesFreed)}
                   </span>{' '}

@@ -6,7 +6,7 @@
  * stability index powered by `useDriverHealth` (`electron/driverHealth.cjs`).
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -18,12 +18,17 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import type { SystemSpecs } from '../../types/driver';
+import type { DriverItem, SystemSpecs } from '../../types/driver';
+import type { DriverCrashSource } from '../../types/health';
 import type { DriverHealthController } from '../../hooks/useDriverHealth';
-import { HEALTH_LOOKBACK_OPTIONS } from '../../services/driverHealthService';
+import {
+  buildHealthActionPlan,
+  HEALTH_LOOKBACK_OPTIONS,
+} from '../../services/driverHealthService';
 import { StabilityScoreCard } from './StabilityScoreCard';
+import { RecommendedActionsPanel } from './RecommendedActionsPanel';
 import { FaultingDevicesPanel } from './FaultingDevicesPanel';
-import { CrashEventsPanel } from './CrashEventsPanel';
+import { CrashEventsPanel, type ExternalCrashFilter } from './CrashEventsPanel';
 import { MinidumpsPanel } from './MinidumpsPanel';
 
 type HealthSubTab = 'faults' | 'events' | 'dumps';
@@ -32,6 +37,7 @@ interface DriverHealthViewProps {
   controller: DriverHealthController;
   specs: SystemSpecs;
   driverCount: number;
+  drivers?: DriverItem[];
   onJumpToUpdates: () => void;
   onJumpToDriver: (driverId: string) => void;
 }
@@ -40,6 +46,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
   controller,
   specs,
   driverCount,
+  drivers = [],
   onJumpToUpdates,
   onJumpToDriver,
 }) => {
@@ -58,15 +65,56 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
   } = controller;
 
   const [activeTab, setActiveTab] = useState<HealthSubTab>('faults');
+  const [userPickedTab, setUserPickedTab] = useState(false);
+  const [externalCrashFilter, setExternalCrashFilter] = useState<ExternalCrashFilter | null>(null);
+  const detailsSectionRef = useRef<HTMLElement | null>(null);
 
   const faultingDevices = payload?.faultingDevices ?? [];
   const crashEvents = payload?.crashEvents ?? [];
   const minidumps = payload?.minidumps ?? [];
   const warnings = payload?.warnings ?? [];
 
+  const actionPlan = useMemo(
+    () => buildHealthActionPlan(payload, drivers),
+    [payload, drivers]
+  );
+
+  // If there are no active hardware faults but crash events exist, show Recent Crashes
+  // automatically so the user doesn't land on an empty Hardware Errors tab.
+  useEffect(() => {
+    if (userPickedTab || !payload) return;
+    if (payload.faultingDevices.length === 0 && payload.crashEvents.length > 0) {
+      setActiveTab('events');
+    } else if (
+      payload.faultingDevices.length === 0 &&
+      payload.crashEvents.length === 0 &&
+      payload.minidumps.length > 0
+    ) {
+      setActiveTab('dumps');
+    }
+  }, [payload, userPickedTab]);
+
+  const handleSelectTab = (tab: HealthSubTab) => {
+    setUserPickedTab(true);
+    setActiveTab(tab);
+  };
+
+  const handleInspectEvents = (source: DriverCrashSource, query: string) => {
+    setUserPickedTab(true);
+    setActiveTab('events');
+    setExternalCrashFilter({ source, query, token: Date.now() });
+    detailsSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  };
+
   const handleOpenDeviceManager = () => {
     if (isElectron && window.electronAPI?.openDeviceManager) {
       window.electronAPI.openDeviceManager();
+    }
+  };
+
+  const handleOpenSystemProtection = () => {
+    if (isElectron && window.electronAPI?.openSystemProtection) {
+      window.electronAPI.openSystemProtection();
     }
   };
 
@@ -232,8 +280,28 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
         {/* Stability Score Gauge, KPIs & Score Breakdown */}
         <StabilityScoreCard payload={payload} isScanning={isScanning} />
 
+        {/* Prioritized Plain-English Action Plan */}
+        {payload && (
+          <RecommendedActionsPanel
+            actions={actionPlan}
+            totalCrashEvents={crashEvents.length}
+            lookbackDays={lookbackDays}
+            isElectron={isElectron}
+            restartingDeviceId={restartingDeviceId}
+            onJumpToDriver={onJumpToDriver}
+            onJumpToUpdates={onJumpToUpdates}
+            onRestartDevice={(deviceId) => void restartDevice(deviceId)}
+            onInspectEvents={handleInspectEvents}
+            onOpenDeviceManager={handleOpenDeviceManager}
+            onOpenSystemProtection={handleOpenSystemProtection}
+          />
+        )}
+
         {/* Sub-Section Health Details */}
-        <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 overflow-hidden">
+        <section
+          ref={detailsSectionRef}
+          className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 overflow-hidden"
+        >
           <div
             role="tablist"
             aria-label="PC health details"
@@ -243,7 +311,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               type="button"
               role="tab"
               aria-selected={activeTab === 'faults'}
-              onClick={() => setActiveTab('faults')}
+              onClick={() => handleSelectTab('faults')}
               className={`px-3.5 py-2.5 inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'faults'
                   ? 'border-[#38BDF8] text-[#38BDF8] font-semibold bg-[#0A131F]'
@@ -267,7 +335,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               type="button"
               role="tab"
               aria-selected={activeTab === 'events'}
-              onClick={() => setActiveTab('events')}
+              onClick={() => handleSelectTab('events')}
               className={`px-3.5 py-2.5 inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'events'
                   ? 'border-[#38BDF8] text-[#38BDF8] font-semibold bg-[#0A131F]'
@@ -291,7 +359,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               type="button"
               role="tab"
               aria-selected={activeTab === 'dumps'}
-              onClick={() => setActiveTab('dumps')}
+              onClick={() => handleSelectTab('dumps')}
               className={`px-3.5 py-2.5 inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'dumps'
                   ? 'border-[#38BDF8] text-[#38BDF8] font-semibold bg-[#0A131F]'
@@ -327,6 +395,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               <CrashEventsPanel
                 events={crashEvents}
                 lookbackDays={lookbackDays}
+                externalFilter={externalCrashFilter}
                 onJumpToDriver={onJumpToDriver}
               />
             )}

@@ -2,7 +2,8 @@
  * @fileoverview Section 03 view: Disk Usage & Safe Cleaner.
  *
  * Displays live drive capacity metrics, strictly allowlisted cleanup categories
- * with per-item Driver Store & SDIO inspection, preview-first dry-run & safety
+ * with per-item Driver Store & SDIO inspection, optional on-demand read-only
+ * admin scanning for locked system folders, preview-first dry-run & safety
  * confirmation modal, and read-only folder size exploration powered by
  * `useDiskCleaner` (`electron/diskCleaner.cjs`).
  */
@@ -13,8 +14,10 @@ import {
   ArrowLeft,
   FolderTree,
   HardDrive,
+  Lock,
   RotateCw,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import type { SystemSpecs } from '../../types/driver';
@@ -42,6 +45,7 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
     isElectron,
     payload,
     isScanning,
+    isAdminScanning,
     scanError,
     selectedCategoryIds,
     selectedItemIds,
@@ -49,6 +53,7 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
     folderUsage,
     analyzingFolderPath,
     isAnalyzingFolder,
+    folderProgressMessage,
     folderError,
     isDryRunning,
     isCleaning,
@@ -105,14 +110,35 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {isElectron && payload?.hasLockedFolders && (
+                <button
+                  type="button"
+                  disabled={isScanning || isCleaning || isDryRunning}
+                  onClick={() => void runDiskScan({ includeAdminFolders: true })}
+                  title="Ask Windows for one-time administrator permission to check locked system folders like Windows Temp"
+                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#FBBF24]/45 bg-[#FBBF24]/10 hover:bg-[#FBBF24]/20 disabled:opacity-50 text-[#FBBF24] text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  {isAdminScanning ? (
+                    <RotateCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isAdminScanning ? 'Scanning with Admin...' : 'Scan Locked Folders (Admin)'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={isScanning || isCleaning || isDryRunning}
                 onClick={() => void runDiskScan()}
                 className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 disabled:opacity-50 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
               >
-                <RotateCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-                <span>{isScanning ? 'Scanning...' : 'Scan Again'}</span>
+                <RotateCw
+                  className={`w-3.5 h-3.5 ${isScanning && !isAdminScanning ? 'animate-spin' : ''}`}
+                />
+                <span>{isScanning && !isAdminScanning ? 'Scanning...' : 'Scan Again'}</span>
               </button>
 
               <button
@@ -140,6 +166,22 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
                 {isElectron ? 'Safe preview-first cleaner' : 'Web preview'}
               </strong>
             </span>
+            {payload?.scanStats && (
+              <span>
+                Scanned:{' '}
+                <strong className="font-mono tabular-nums text-slate-200">
+                  {payload.scanStats.foldersChecked} targeted folders ·{' '}
+                  {payload.scanStats.filesScanned.toLocaleString()} items (
+                  {(payload.scanStats.durationMs / 1000).toFixed(1)}s)
+                </strong>
+              </span>
+            )}
+            {payload?.adminScanUsed && (
+              <span className="inline-flex items-center gap-1 text-[#34D399] font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Locked system folders inspected</span>
+              </span>
+            )}
           </div>
         </section>
 
@@ -238,13 +280,16 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
                 selectedCategoryIds={selectedCategoryIds}
                 selectedItemIds={selectedItemIds}
                 selectionSummary={selectionSummary}
+                isElectron={isElectron}
                 isScanning={isScanning}
+                isAdminScanning={isAdminScanning}
                 isDryRunning={isDryRunning}
                 isCleaning={isCleaning}
                 onToggleCategory={toggleCategory}
                 onToggleItem={toggleCategoryItem}
                 onSelectSafeDefaults={selectSafeDefaults}
                 onClearSelection={clearSelection}
+                onScanWithAdmin={() => void runDiskScan({ includeAdminFolders: true })}
                 onRunDryRun={() => void runDryRun()}
                 onOpenConfirmModal={() => setConfirmOpen(true)}
               />
@@ -256,6 +301,7 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
                 folderUsage={folderUsage}
                 analyzingFolderPath={analyzingFolderPath}
                 isAnalyzingFolder={isAnalyzingFolder}
+                folderProgressMessage={folderProgressMessage}
                 folderError={folderError}
                 onAnalyzeFolder={(rootPath, maxDepth) => void analyzeFolder(rootPath, maxDepth)}
               />
