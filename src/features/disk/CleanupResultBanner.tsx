@@ -1,0 +1,189 @@
+/**
+ * @fileoverview Live progress and post-run feedback banner for dry-run previews
+ * and real disk cleanup results, including honest `skippedLocked` reporting.
+ */
+
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  RotateCw,
+  Terminal,
+  X,
+} from 'lucide-react';
+import type { DiskCleanupResult, DiskProgressEvent } from '../../types/disk';
+import { formatBytes } from '../../services/diskCleanerService';
+
+interface CleanupResultBannerProps {
+  isDryRunning: boolean;
+  isCleaning: boolean;
+  progressEvents: DiskProgressEvent[];
+  lastDryRunResult: DiskCleanupResult | null;
+  lastCleanupResult: DiskCleanupResult | null;
+  onDismiss: () => void;
+}
+
+export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
+  isDryRunning,
+  isCleaning,
+  progressEvents,
+  lastDryRunResult,
+  lastCleanupResult,
+  onDismiss,
+}) => {
+  const [showLogs, setShowLogs] = useState(false);
+
+  if (isDryRunning || isCleaning) {
+    const latest = progressEvents[progressEvents.length - 1];
+    return (
+      <section
+        role="status"
+        className="rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-3 space-y-2 text-xs text-sky-100"
+      >
+        <div className="flex items-center gap-2.5 font-semibold">
+          <RotateCw className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />
+          <span>
+            {isDryRunning
+              ? 'Calculating exact cleanup preview (no files will be modified)...'
+              : 'Cleaning selected approved folders...'}
+          </span>
+        </div>
+        {latest && (
+          <div className="font-mono text-[11px] text-sky-200/90 pl-6">{latest.message}</div>
+        )}
+      </section>
+    );
+  }
+
+  const activeResult = lastCleanupResult ?? lastDryRunResult;
+  if (!activeResult) return null;
+
+  const isPreview = activeResult.dryRun;
+  const isCanceled = !!activeResult.canceledByUser;
+  const isSuccess = activeResult.success;
+
+  const toneClass = isPreview
+    ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-sky-100'
+    : isCanceled
+      ? 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-amber-100'
+      : isSuccess
+        ? 'border-[#34D399]/40 bg-[#34D399]/10 text-emerald-100'
+        : 'border-rose-500/40 bg-rose-500/10 text-rose-200';
+
+  return (
+    <section role="status" className={`rounded-lg border px-4 py-3.5 space-y-3 text-xs ${toneClass}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5 min-w-0">
+          {isPreview ? (
+            <Eye className="w-4 h-4 text-[#38BDF8] shrink-0 mt-0.5" />
+          ) : isSuccess && !isCanceled ? (
+            <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                isCanceled ? 'text-[#FBBF24]' : 'text-rose-400'
+              }`}
+            />
+          )}
+
+          <div className="space-y-1">
+            <div className="font-semibold">
+              {isPreview ? (
+                <>
+                  Dry-run preview complete:{' '}
+                  <span className="font-mono tabular-nums">
+                    {formatBytes(activeResult.totalBytesFreed)}
+                  </span>{' '}
+                  across {activeResult.totalItemsRemoved.toLocaleString()}{' '}
+                  {activeResult.totalItemsRemoved === 1 ? 'item' : 'items'} ready to remove (no
+                  files changed).
+                </>
+              ) : isCanceled && activeResult.totalItemsRemoved === 0 ? (
+                'Windows administrator permission was canceled, so system folders were not changed.'
+              ) : isSuccess ? (
+                <>
+                  Cleanup finished: freed{' '}
+                  <span className="font-mono tabular-nums">
+                    {formatBytes(activeResult.totalBytesFreed)}
+                  </span>{' '}
+                  ({activeResult.totalItemsRemoved.toLocaleString()}{' '}
+                  {activeResult.totalItemsRemoved === 1 ? 'item' : 'items'} removed).
+                </>
+              ) : (
+                activeResult.logs[activeResult.logs.length - 1] ||
+                "Cleanup couldn't finish for all selected categories."
+              )}
+            </div>
+
+            {activeResult.totalSkippedLocked > 0 && (
+              <div className="text-[11px] opacity-90">
+                <span className="font-mono tabular-nums font-semibold">
+                  {activeResult.totalSkippedLocked.toLocaleString()}
+                </span>{' '}
+                {activeResult.totalSkippedLocked === 1
+                  ? 'file currently in use was safely skipped.'
+                  : 'files currently in use were safely skipped.'}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss cleanup status"
+          className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Per-Category Outcome Breakdown */}
+      {activeResult.outcomes.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-6">
+          {activeResult.outcomes.map((o) => (
+            <div
+              key={o.categoryId}
+              className="rounded border border-white/10 bg-[#070D14]/60 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+            >
+              <span className="truncate text-slate-200">{o.message}</span>
+              <span className="font-mono tabular-nums text-[#38BDF8] font-semibold shrink-0">
+                {formatBytes(o.bytesFreed)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Expandable Activity Log */}
+      {activeResult.logs.length > 0 && (
+        <div className="pl-6">
+          <button
+            type="button"
+            onClick={() => setShowLogs((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold opacity-85 hover:opacity-100 cursor-pointer"
+          >
+            {showLogs ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+            <Terminal className="w-3 h-3" />
+            <span>
+              {showLogs ? 'Hide' : 'Show'} activity log ({activeResult.logs.length})
+            </span>
+          </button>
+
+          {showLogs && (
+            <pre className="mt-2 rounded border border-white/10 bg-[#070D14]/90 p-2.5 font-mono text-[11px] text-slate-300 overflow-x-auto whitespace-pre-wrap max-h-44 overflow-y-auto">
+              {activeResult.logs.join('\n')}
+            </pre>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};

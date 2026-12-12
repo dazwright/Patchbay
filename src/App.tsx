@@ -15,6 +15,8 @@ import { TopTelemetryBar, type PatchBaySection } from './components/TopTelemetry
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useDriverUpdates } from './hooks/useDriverUpdates';
 import { useDriverHealth } from './hooks/useDriverHealth';
+import { useDiskCleaner } from './hooks/useDiskCleaner';
+import { formatBytes } from './services/diskCleanerService';
 import { DriverUpdatesView } from './features/updates/DriverUpdatesView';
 import { DriverHealthView } from './features/health/DriverHealthView';
 import { DiskCleanerView } from './features/disk/DiskCleanerView';
@@ -46,6 +48,12 @@ export default function App() {
 
   const driverUpdates = useDriverUpdates();
   const driverHealth = useDriverHealth(driverUpdates.drivers);
+  const diskCleaner = useDiskCleaner();
+
+  const reclaimableLabel =
+    diskCleaner.payload && diskCleaner.payload.totalReclaimableBytes > 0
+      ? formatBytes(diskCleaner.payload.totalReclaimableBytes)
+      : undefined;
 
   const handleJumpToDriver = (driverId: string) => {
     driverUpdates.handleSelectLinkedDriver(driverId);
@@ -61,6 +69,7 @@ export default function App() {
         outdatedCount={driverUpdates.outdatedNodes.length}
         stagedCount={driverUpdates.stagedNodes.length}
         healthFaultCount={driverHealth.payload?.summary.faultingDeviceCount}
+        reclaimableLabel={reclaimableLabel}
         isScanning={driverUpdates.isScanning}
         isCheckingSdio={driverUpdates.isCheckingSdio}
         isExecuting={driverUpdates.isExecuting}
@@ -86,6 +95,7 @@ export default function App() {
 
       {activeSection === 'disk' && (
         <DiskCleanerView
+          controller={diskCleaner}
           specs={driverUpdates.specs}
           onJumpToUpdates={() => setActiveSection('updates')}
         />
