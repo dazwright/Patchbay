@@ -1,5 +1,13 @@
+/**
+ * @fileoverview Core renderer domain models for hardware nodes and host telemetry.
+ *
+ * Shared between `src/services/*` (parsers/scanners) and `src/components/*`
+ * (CAD topology schematic, inspector drawer, telemetry bar).
+ */
+
 import type { SdioDriverCandidate, SdioExpertDeviceInfo, SdioStatus } from './electron';
 
+/** Functional hardware subsystem categories used for bus lane grouping and sort priority. */
 export type DriverCategory =
   | 'display'
   | 'network'
@@ -9,6 +17,7 @@ export type DriverCategory =
   | 'bluetooth'
   | 'system';
 
+/** Severity tier driving node status indicator colors and default visibility. */
 export type UpdateSeverity =
   | 'critical'
   | 'recommended'
@@ -16,6 +25,10 @@ export type UpdateSeverity =
   | 'up_to_date'
   | 'warning';
 
+/**
+ * Unified representation of a single Windows hardware device / driver node
+ * displayed on the motherboard bus topology canvas and inspected in the drawer.
+ */
 export interface DriverItem {
   id: string;
   name: string;
@@ -24,6 +37,7 @@ export interface DriverItem {
   manufacturer: string;
   hardwareId: string;
   infFile: string;
+  /** Cryptographic 64-char SHA-256 digest when verified, or a source tag (`WUA:...`, `CAT:...`, `INF:...`) prior to download. */
   sha256: string;
   expectedSha256?: string;
   hashStatus?: 'verified' | 'unavailable' | 'mismatch';
@@ -35,10 +49,17 @@ export interface DriverItem {
   shortLatestVersion: string;
   latestDate: string;
   severity: UpdateSeverity;
+  /** Whether the node is included in the next `PATCH ALL` batch execution. */
   staged: boolean;
   whqlCertified: boolean;
   fileSize: string;
-  releaseType: 'WHQL Certified' | 'Game Ready' | 'Studio' | 'OEM Verified' | 'Security Hotfix' | 'SDIO DriverPack';
+  releaseType:
+    | 'WHQL Certified'
+    | 'Game Ready'
+    | 'Studio'
+    | 'OEM Verified'
+    | 'Security Hotfix'
+    | 'SDIO DriverPack';
   cveSecurityFixes?: string[];
   releaseNotes: string[];
   downloadUrl: string;
@@ -47,7 +68,9 @@ export interface DriverItem {
   oemUtilityName?: string;
   oemUtilityUrl?: string;
   location?: string;
+  /** Upstream parent node ID (e.g., chipset or xHCI hub) for hierarchical SVG bus routing. */
   parentId?: string;
+  /** Cross-node protocol relationships (e.g., GPU <-> HD Audio, WLAN <-> Bluetooth combo radio). */
   peerLinks?: Array<{
     targetId: string;
     label: string;
@@ -57,11 +80,13 @@ export interface DriverItem {
   catalogProducts?: string;
   kbArticleIds?: string[];
   rebootRequired?: boolean;
+  /** Highest-version update source selected during scan reconciliation. */
   installSource?: 'windows_update' | 'ms_catalog' | 'sdio_pack' | 'oem_manual' | 'reference';
   sdioBestMatch?: SdioDriverCandidate;
   sdioExpert?: SdioExpertDeviceInfo;
 }
 
+/** Host machine specification and live scan engine status shown in the top telemetry bar and CPU hub. */
 export interface SystemSpecs {
   osName: string;
   osBuild: string;

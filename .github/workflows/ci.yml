@@ -34,6 +34,7 @@ jobs:
 
       - name: Verify Electron CommonJS syntax
         run: |
+          node -c electron/utils.cjs
           node -c electron/main.cjs
           node -c electron/preload.cjs
           node -c electron/sdio.cjs

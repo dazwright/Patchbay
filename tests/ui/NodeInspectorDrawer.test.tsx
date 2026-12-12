@@ -119,5 +119,16 @@ describe('NodeInspectorDrawer SHA-256 safety gate', () => {
     expect(onPatchSingle).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText(/CRYPTOGRAPHIC INTEGRITY FAILURE/i)).toBeInTheDocument();
+
+    // Confirm button remains disabled until the operator explicitly checks the risk acknowledgment box.
+    const confirmBtn = screen.getByRole('button', { name: /Acknowledge Risk & Proceed/i });
+    expect(confirmBtn).toBeDisabled();
+
+    const modalCheckboxes = screen.getAllByRole('checkbox');
+    fireEvent.click(modalCheckboxes[modalCheckboxes.length - 1]);
+    expect(confirmBtn).toBeEnabled();
+
+    fireEvent.click(confirmBtn);
+    expect(onPatchSingle).toHaveBeenCalledWith('gpu-01');
   });
 });

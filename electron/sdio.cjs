@@ -1,82 +1,79 @@
+/**
+ * @fileoverview Snappy Driver Installer Origin (SDIO) integration engine.
+ *
+ * PatchBay uses SDIO's open DriverPack index catalog to complement Windows Update
+ * Agent (WUA) and Microsoft Update Catalog with newer OEM, chipset, audio, and
+ * GPU driver packages.
+ *
+ * Key architectural guarantees:
+ *   1. **HTTPS WebSeed First**: Parses `SDIO_Update.torrent` (bencode) strictly
+ *      as a manifest of file paths, expected byte sizes, and HTTPS `url-list`
+ *      WebSeed mirrors — avoiding BitTorrent P2P traffic on restricted networks.
+ *   2. **Archive Header & Length Integrity**: Validates ZIP (`PK`) and 7-Zip
+ *      (`37 7A BC AF 27 1C`) magic bytes plus exact manifest lengths before
+ *      extracting or installing any downloaded artifact.
+ *   3. **Targeted Index Parsing**: During scans, `runSdioExpertScan` builds a
+ *      lookup set of the host's actual HWIDs before reading exported human-readable
+ *      `.txt` DriverPack indexes so unrelated hardware rows are skipped immediately.
+ */
+
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { execFile, spawn } = require('child_process');
+const {
+  BROWSER_UA,
+  getElectronNetFetch,
+  formatNetworkError,
+  collectFilesRecursive,
+  verifyZipFileHeader,
+  verify7zFileHeader,
+  compareVersions,
+  normalizeHwKey,
+  baseHwKey,
+  formatDriverDateIso,
+} = require('./utils.cjs');
 
 const OFFICIAL_SDIO_PAGE = 'https://www.glenn.delahoy.com/snappy-driver-installer-origin/';
 const FALLBACK_SDIO_ZIP = 'https://www.glenn.delahoy.com/downloads/sdio/SDIO_2.0.8.891.zip';
 const TORRENT_MANIFEST_URL = 'https://www.glenn.delahoy.com/downloads/sdio/SDIO_Update.torrent';
 const DEFAULT_WEBSEED_BASE = 'https://www.glenn.delahoy.com/downloads/sdio/webseed/';
-const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-function getElectronNetFetch() {
-  try {
-    const electron = require('electron');
-    if (electron && electron.net && typeof electron.net.fetch === 'function') {
-      return electron.net.fetch.bind(electron.net);
-    }
-  } catch {
-    // Not running inside Electron main process
-  }
-  return null;
-}
+// Pre-compiled regular expressions for high-throughput SDIO index & devicelist parsing.
+const RE_STAR_INF_HEADER = /^\*\*(.+\.inf)\s*$/i;
+const RE_BYTES_INF_HEADER = /^(.+?\.inf)\s+\(\d+\s+bytes\)$/i;
+const RE_BRACKET_INF_HEADER = /^(?:!!!)?\[([^\]]+\.inf)\]$/i;
+const RE_DRIVER_VER = /^driverver(?:\s*=\s*|\s+)(.+)$/i;
+const RE_PROVIDER = /^provider(?:\s*=\s*|\s+)(.+)$/i;
+const RE_CLASS = /^class(?:\s*=\s*|\s+)(.+)$/i;
+const RE_CATALOG_FILE = /^catalogfile(?:\.ntamd64|\.ntx86|\.nt)?(?:\s*=\s*|\s+)(.+)$/i;
+const RE_DISPLAY_NAME = /^driverpackagedisplayname(?:\s*=\s*|\s+)(.+)$/i;
+const RE_HWID_TOKEN = /\b((?:PCI|USB|HDAUDIO|ACPI|BTH(?:HF|LE|MODEM|MS)?|HID|SCSI|IDE|UMB)\\[A-Z0-9_&\\-]{4,})/i;
+const RE_DRV_FIELD_START = /^(?:Name|Provider|Date|Version|HWID|inf|Score|Signat):/i;
+const RE_KEY_VALUE = /^\s*([A-Za-z0-9_]+):?\s+(.*)$/;
 
-function formatNetworkError(err) {
-  if (!err) return 'Unknown network error';
-  const parts = [];
-  if (err.message) parts.push(err.message);
-  const cause = err.cause;
-  if (cause && typeof cause === 'object') {
-    if (cause.code) parts.push(cause.code);
-    if (cause.message && cause.message !== err.message) parts.push(cause.message);
-  }
-  return parts.join(' · ') || 'Network request failed';
-}
+// ---------------------------------------------------------------------------
+// Bencode Parser & Resilient Download Stack
+// ---------------------------------------------------------------------------
 
-function verifyZipFileHeader(filePath, minBytes = 102400) {
-  if (!fs.existsSync(filePath)) return false;
-  const st = fs.statSync(filePath);
-  if (st.size < minBytes) return false;
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const buf = Buffer.alloc(2);
-    const n = fs.readSync(fd, buf, 0, 2, 0);
-    return n === 2 && buf[0] === 0x50 && buf[1] === 0x4b; // 'PK'
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function verify7zFileHeader(filePath, expectedLength) {
-  if (!fs.existsSync(filePath)) return false;
-  const st = fs.statSync(filePath);
-  if (expectedLength && st.size !== expectedLength) return false;
-  if (st.size < 32) return false;
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const buf = Buffer.alloc(6);
-    const n = fs.readSync(fd, buf, 0, 6, 0);
-    return (
-      n === 6 &&
-      buf[0] === 0x37 &&
-      buf[1] === 0x7a &&
-      buf[2] === 0xbc &&
-      buf[3] === 0xaf &&
-      buf[4] === 0x27 &&
-      buf[5] === 0x1c
-    );
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
+/**
+ * Decodes a BitTorrent bencode binary buffer (integers, byte strings, lists,
+ * and dictionaries). Used exclusively to read `SDIO_Update.torrent` metadata
+ * (`url-list`, `info.name`, and `info.files` byte lengths) for HTTPS WebSeed
+ * downloads.
+ *
+ * @param {Buffer} buf
+ * @returns {unknown}
+ */
 function decodeBencode(buf) {
   let idx = 0;
+
   function parse() {
     if (idx >= buf.length) throw new Error('Unexpected end of torrent metadata');
     const ch = String.fromCharCode(buf[idx]);
+
     if (ch === 'i') {
       idx++;
       const end = buf.indexOf('e', idx);
@@ -85,19 +82,21 @@ function decodeBencode(buf) {
       idx = end + 1;
       return val;
     }
+
     if (ch === 'l') {
       idx++;
       const list = [];
-      while (idx < buf.length && buf[idx] !== 101) {
+      while (idx < buf.length && buf[idx] !== 101 /* 'e' */) {
         list.push(parse());
       }
       idx++;
       return list;
     }
+
     if (ch === 'd') {
       idx++;
       const obj = {};
-      while (idx < buf.length && buf[idx] !== 101) {
+      while (idx < buf.length && buf[idx] !== 101 /* 'e' */) {
         const keyBuf = parse();
         const key = Buffer.isBuffer(keyBuf) ? keyBuf.toString('utf8') : String(keyBuf);
         obj[key] = parse();
@@ -105,6 +104,7 @@ function decodeBencode(buf) {
       idx++;
       return obj;
     }
+
     const colon = buf.indexOf(':', idx);
     if (colon === -1) throw new Error('Malformed bencode byte string');
     const len = Number(buf.slice(idx, colon).toString('ascii'));
@@ -113,9 +113,20 @@ function decodeBencode(buf) {
     idx += len;
     return out;
   }
+
   return parse();
 }
 
+/**
+ * Fetches a remote URL into an in-memory Buffer using a 3-tier fallback chain:
+ *   1. Electron `net.fetch` (inherits Windows proxy/cert store)
+ *   2. Node `globalThis.fetch`
+ *   3. Windows native `curl.exe` / PowerShell `Invoke-WebRequest`
+ *
+ * @param {string} url
+ * @param {number} [timeoutMs=15000]
+ * @returns {Promise<Buffer>}
+ */
 async function fetchBufferResilient(url, timeoutMs = 15000) {
   const candidates = [];
   const netFetch = getElectronNetFetch();
@@ -148,18 +159,31 @@ async function fetchBufferResilient(url, timeoutMs = 15000) {
         return fs.readFileSync(tmp);
       }
     } finally {
-      try { fs.rmSync(tmp, { force: true }); } catch {}
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // Ignore temp file cleanup failure.
+      }
     }
   }
 
   throw new Error(formatNetworkError(lastErr));
 }
 
+/** Fetches a UTF-8 text document via {@link fetchBufferResilient}. */
 async function fetchTextResilient(url, timeoutMs = 10000) {
   const buf = await fetchBufferResilient(url, timeoutMs);
   return buf.toString('utf8');
 }
 
+/**
+ * Streams a remote URL to `destPath` using the provided `fetch`-compatible function.
+ *
+ * @param {typeof fetch} fetchFn
+ * @param {string} url
+ * @param {string} destPath
+ * @param {number} [timeoutMs=180000]
+ */
 async function downloadViaFetch(fetchFn, url, destPath, timeoutMs = 180000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -182,6 +206,13 @@ async function downloadViaFetch(fetchFn, url, destPath, timeoutMs = 180000) {
   }
 }
 
+/**
+ * Fallback downloader on Windows using built-in `curl.exe` (with `--ssl-no-revoke`
+ * for corporate TLS proxies) and PowerShell `Invoke-WebRequest` as a last resort.
+ *
+ * @param {string} url
+ * @param {string} destPath
+ */
 async function downloadViaWindowsNative(url, destPath) {
   let curlErr = null;
   try {
@@ -199,7 +230,11 @@ async function downloadViaWindowsNative(url, destPath) {
     if (fs.existsSync(destPath) && fs.statSync(destPath).size > 0) return;
   } catch (err) {
     curlErr = err;
-    try { fs.rmSync(destPath, { force: true }); } catch {}
+    try {
+      fs.rmSync(destPath, { force: true });
+    } catch {
+      // Ignore cleanup failure.
+    }
   }
 
   const safeUrl = url.replace(/'/g, "''");
@@ -227,51 +262,64 @@ async function downloadViaWindowsNative(url, destPath) {
   });
 }
 
+/**
+ * Downloads a file from a prioritized list of candidate URLs across all available
+ * HTTP stacks, validating the resulting file via `validatorFn` (magic header / size)
+ * before accepting it.
+ *
+ * @param {string[]} candidateUrls
+ * @param {string} destPath
+ * @param {(filePath: string) => boolean} [validatorFn]
+ * @param {(message: string) => void} [logFn]
+ * @returns {Promise<string>} The URL that succeeded.
+ */
 async function downloadFileResilient(candidateUrls, destPath, validatorFn, logFn) {
   const errors = [];
   const netFetch = getElectronNetFetch();
   const validate = validatorFn || (() => fs.existsSync(destPath) && fs.statSync(destPath).size > 0);
 
+  const strategies = [];
+  if (netFetch) {
+    strategies.push({
+      label: 'net.fetch',
+      startMsg: (u) => `Fetching via Windows Chromium network stack (${u})...`,
+      failLabel: 'Electron net.fetch',
+      run: (u) => downloadViaFetch(netFetch, u, destPath),
+    });
+  }
+  if (typeof globalThis.fetch === 'function') {
+    strategies.push({
+      label: 'fetch',
+      startMsg: (u) => `Retrying via Node fetch (${u})...`,
+      failLabel: 'Node fetch',
+      run: (u) => downloadViaFetch(globalThis.fetch, u, destPath),
+    });
+  }
+  if (process.platform === 'win32') {
+    strategies.push({
+      label: 'win32',
+      startMsg: (u) => `Retrying via Windows native curl.exe / PowerShell (${u})...`,
+      failLabel: 'Windows native fetch',
+      run: (u) => downloadViaWindowsNative(u, destPath),
+    });
+  }
+
   for (const url of candidateUrls) {
-    if (netFetch) {
+    for (const strategy of strategies) {
       try {
-        if (logFn) logFn(`Fetching via Windows Chromium network stack (${url})...`);
-        await downloadViaFetch(netFetch, url, destPath);
+        if (logFn) logFn(strategy.startMsg(url));
+        await strategy.run(url);
         if (validate(destPath)) return url;
         throw new Error('Downloaded file failed integrity/header check.');
       } catch (err) {
-        try { fs.rmSync(destPath, { force: true }); } catch {}
+        try {
+          fs.rmSync(destPath, { force: true });
+        } catch {
+          // Ignore partial file removal failure.
+        }
         const msg = formatNetworkError(err);
-        errors.push(`net.fetch(${url}): ${msg}`);
-        if (logFn) logFn(`Electron net.fetch failed: ${msg}`);
-      }
-    }
-
-    if (typeof globalThis.fetch === 'function') {
-      try {
-        if (logFn) logFn(`Retrying via Node fetch (${url})...`);
-        await downloadViaFetch(globalThis.fetch, url, destPath);
-        if (validate(destPath)) return url;
-        throw new Error('Downloaded file failed integrity/header check.');
-      } catch (err) {
-        try { fs.rmSync(destPath, { force: true }); } catch {}
-        const msg = formatNetworkError(err);
-        errors.push(`fetch(${url}): ${msg}`);
-        if (logFn) logFn(`Node fetch failed: ${msg}`);
-      }
-    }
-
-    if (process.platform === 'win32') {
-      try {
-        if (logFn) logFn(`Retrying via Windows native curl.exe / PowerShell (${url})...`);
-        await downloadViaWindowsNative(url, destPath);
-        if (validate(destPath)) return url;
-        throw new Error('Windows native download failed integrity/header check.');
-      } catch (err) {
-        try { fs.rmSync(destPath, { force: true }); } catch {}
-        const msg = formatNetworkError(err);
-        errors.push(`win32(${url}): ${msg}`);
-        if (logFn) logFn(`Windows native fetch failed: ${msg}`);
+        errors.push(`${strategy.label}(${url}): ${msg}`);
+        if (logFn) logFn(`${strategy.failLabel} failed: ${msg}`);
       }
     }
   }
@@ -279,20 +327,28 @@ async function downloadFileResilient(candidateUrls, destPath, validatorFn, logFn
   throw new Error(errors.join(' | ') || 'Download failed.');
 }
 
+/**
+ * Downloads and parses the official `SDIO_Update.torrent` file to obtain HTTPS
+ * WebSeed base URLs and the authoritative list of index (`.bin`) and DriverPack
+ * (`.7z`) file paths + byte lengths.
+ */
 async function fetchSdioWebSeedManifest() {
   const raw = await fetchBufferResilient(TORRENT_MANIFEST_URL, 15000);
   const meta = decodeBencode(raw);
   const torrentName = Buffer.isBuffer(meta?.info?.name) ? meta.info.name.toString('utf8') : 'SDIO_Update';
-  const rawUrlList = meta?.['url-list'];
+
   const baseCandidates = [];
   const pushBase = (b) => {
     if (!b) return;
     const normalized = b.endsWith('/') ? b : `${b}/`;
+    // Upgrade upstream http:// webseed entries to https:// first so TLS is preferred.
     if (normalized.startsWith('http://www.glenn.delahoy.com/')) {
       baseCandidates.push(normalized.replace(/^http:\/\//i, 'https://'));
     }
     baseCandidates.push(normalized);
   };
+
+  const rawUrlList = meta?.['url-list'];
   if (Array.isArray(rawUrlList)) {
     for (const u of rawUrlList) {
       if (Buffer.isBuffer(u)) pushBase(u.toString('utf8'));
@@ -301,19 +357,26 @@ async function fetchSdioWebSeedManifest() {
     pushBase(rawUrlList.toString('utf8'));
   }
   pushBase(DEFAULT_WEBSEED_BASE);
-  const webseedBases = Array.from(new Set(baseCandidates));
 
+  const webseedBases = Array.from(new Set(baseCandidates));
   const files = (meta?.info?.files || []).map((f) => ({
     relPath: (f.path || []).map((p) => (Buffer.isBuffer(p) ? p.toString('utf8') : String(p))).join('/'),
     length: Number(f.length) || 0,
   }));
 
-  return {
-    webseedBases,
-    torrentName,
-    files,
-  };
+  return { webseedBases, torrentName, files };
 }
+
+/** Builds encoded WebSeed URLs for a manifest entry across all mirror bases. */
+function buildWebSeedUrls(manifest, relPath) {
+  const encodedTorrent = encodeURIComponent(manifest.torrentName);
+  const encodedRel = relPath.split('/').map(encodeURIComponent).join('/');
+  return manifest.webseedBases.map((base) => `${base}${encodedTorrent}/${encodedRel}`);
+}
+
+// ---------------------------------------------------------------------------
+// Local SDIO Discovery, Configuration & Status
+// ---------------------------------------------------------------------------
 
 function getSettingsPath(app) {
   return path.join(app.getPath('userData'), 'sdio-settings.json');
@@ -326,7 +389,7 @@ function readSettings(app) {
       return JSON.parse(fs.readFileSync(p, 'utf8'));
     }
   } catch {
-    // Ignore settings parse errors
+    // Fall back to default settings if file is missing or unreadable.
   }
   return { expertMode: true };
 }
@@ -338,11 +401,19 @@ function saveSettings(app, patch) {
     fs.mkdirSync(path.dirname(getSettingsPath(app)), { recursive: true });
     fs.writeFileSync(getSettingsPath(app), JSON.stringify(next, null, 2), 'utf8');
   } catch {
-    // Ignore write error
+    // Ignore settings persistence failure on read-only profiles.
   }
   return next;
 }
 
+/**
+ * Locates the newest 64-bit (preferred) or 32-bit `SDIO[_x64]_R<rev>.exe` binary
+ * inside `dir`, also inspecting one nested `SDIO*` subdirectory in case a user
+ * extracted the official ZIP with its top-level folder intact.
+ *
+ * @param {string} dir
+ * @returns {string | null}
+ */
 function findSdioExeInDir(dir) {
   if (!dir || !fs.existsSync(dir)) return null;
   let entries;
@@ -351,6 +422,7 @@ function findSdioExeInDir(dir) {
   } catch {
     return null;
   }
+
   const exes = entries
     .filter((e) => e.isFile() && /^SDIO(?:_x64)?_R\d+\.exe$/i.test(e.name))
     .map((e) => e.name)
@@ -362,10 +434,11 @@ function findSdioExeInDir(dir) {
       const rb = parseInt((/_R(\d+)\.exe/i.exec(b) || [0, '0'])[1], 10);
       return rb - ra;
     });
+
   if (exes.length > 0) {
     return path.join(dir, exes[0]);
   }
-  // Check nested directory one level deep in case user extracted zip with top folder
+
   for (const e of entries) {
     if (e.isDirectory() && /^SDIO/i.test(e.name)) {
       const nested = findSdioExeInDir(path.join(dir, e.name));
@@ -375,6 +448,10 @@ function findSdioExeInDir(dir) {
   return null;
 }
 
+/**
+ * Searches saved settings, PatchBay's `userData/sdio` folder, and common Windows
+ * locations (`C:\SDIO`, `D:\SDIO`, Desktop/Downloads) for an existing SDIO binary.
+ */
 function discoverSdioDir(app) {
   const settings = readSettings(app);
   const candidates = [];
@@ -394,6 +471,10 @@ function discoverSdioDir(app) {
   return { sdioDir: null, exePath: null };
 }
 
+/**
+ * Synchronizes `-expertmode` and `-showdrpnames1` directives in `sdio.cfg`
+ * while preserving all other user-defined SDIO configuration lines.
+ */
 function configureSdioCfg(sdioDir, expertMode) {
   if (!sdioDir || !fs.existsSync(sdioDir)) return;
   const cfgPath = path.join(sdioDir, 'sdio.cfg');
@@ -405,6 +486,7 @@ function configureSdioCfg(sdioDir, expertMode) {
       lines = [];
     }
   }
+
   const filtered = lines.filter((l) => {
     const t = l.trim().toLowerCase();
     return t && t !== '-expertmode' && !t.startsWith('expertmode=') && t !== '-showdrpnames1';
@@ -418,29 +500,14 @@ function configureSdioCfg(sdioDir, expertMode) {
   try {
     fs.writeFileSync(cfgPath, filtered.join('\r\n') + '\r\n', 'utf8');
   } catch {
-    // Ignore read-only cfg
+    // Ignore write failure on read-only directories.
   }
 }
 
-function collectFilesRecursive(dir, extFilter) {
-  const results = [];
-  if (!dir || !fs.existsSync(dir)) return results;
-  try {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        results.push(...collectFilesRecursive(full, extFilter));
-      } else if (entry.isFile() && extFilter(entry.name)) {
-        results.push(full);
-      }
-    }
-  } catch {
-    // Ignore inaccessible subdirs
-  }
-  return results;
-}
-
+/**
+ * Returns the live status of the local SDIO installation, including binary
+ * revision, synced `.bin` index count, and locally cached `.7z` DriverPacks.
+ */
 function getSdioStatus(app) {
   const settings = readSettings(app);
   const { sdioDir, exePath } = discoverSdioDir(app);
@@ -484,6 +551,7 @@ function getSdioStatus(app) {
   };
 }
 
+/** Scrapes the official SDIO release page for the latest ZIP download link. */
 async function resolveLatestSdioZipUrl() {
   try {
     const html = await fetchTextResilient(OFFICIAL_SDIO_PAGE, 9000);
@@ -494,11 +562,19 @@ async function resolveLatestSdioZipUrl() {
       return match[0].startsWith('http') ? match[0] : `https://www.glenn.delahoy.com${match[1]}`;
     }
   } catch {
-    // Fallback to known latest URL
+    // Fall back to known-good release archive URL.
   }
   return FALLBACK_SDIO_ZIP;
 }
 
+// ---------------------------------------------------------------------------
+// Headless SDIO Script Runner & HTTPS WebSeed Index/Pack Sync
+// ---------------------------------------------------------------------------
+
+/**
+ * Executes SDIO headlessly (`-nogui -script:<job.txt>`) and streams newly
+ * appended log lines back to the caller while enforcing a hard process timeout.
+ */
 function runSdioScript({ exePath, sdioDir, scriptLines, extraArgs = [], logDir, timeoutMs = 120000, onLogLine }) {
   return new Promise((resolve) => {
     const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-sdio-'));
@@ -536,7 +612,7 @@ function runSdioScript({ exePath, sdioDir, scriptLines, extraArgs = [], logDir, 
           }
         }
       } catch {
-        // Ignore transient log polling error
+        // Ignore transient log polling races while SDIO flushes output.
       }
     };
 
@@ -546,7 +622,7 @@ function runSdioScript({ exePath, sdioDir, scriptLines, extraArgs = [], logDir, 
         try {
           child.kill('SIGTERM');
         } catch {
-          // Ignore kill error
+          // Ignore kill error if process already exited.
         }
       }
     }, timeoutMs);
@@ -578,6 +654,7 @@ function runSdioScript({ exePath, sdioDir, scriptLines, extraArgs = [], logDir, 
   });
 }
 
+/** Snapshots local `.bin` index sizes & timestamps to detect newly updated packs. */
 function getIndexSnapshot(indexesDir) {
   const map = new Map();
   if (!indexesDir || !fs.existsSync(indexesDir)) return map;
@@ -587,12 +664,17 @@ function getIndexSnapshot(indexesDir) {
       const st = fs.statSync(f);
       map.set(path.basename(f), `${st.size}:${Math.floor(st.mtimeMs)}`);
     } catch {
-      // Ignore stat error
+      // Ignore transient stat failure.
     }
   }
   return map;
 }
 
+/**
+ * Synchronizes all `indexes/SDIO/*.bin` DriverPack index files over HTTPS WebSeed
+ * with 6-way concurrency, pruning obsolete local indexes and skipping any file
+ * whose local byte size already matches the upstream manifest.
+ */
 async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
   logFn('Fetching official SDIO DriverPack manifest over HTTPS (no P2P/BitTorrent required)...');
   const manifest = await fetchSdioWebSeedManifest();
@@ -604,6 +686,7 @@ async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
   const destIndexDir = path.join(sdioDir, 'indexes', 'SDIO');
   fs.mkdirSync(destIndexDir, { recursive: true });
 
+  // Prune stale index files no longer present in the upstream manifest.
   const expectedNames = new Set(indexEntries.map((e) => path.basename(e.relPath).toLowerCase()));
   let removedOld = 0;
   try {
@@ -613,25 +696,24 @@ async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
           fs.rmSync(path.join(destIndexDir, existingName), { force: true });
           removedOld++;
         } catch {
-          // Ignore remove error
+          // Ignore removal failure.
         }
       }
     }
   } catch {
-    // Ignore readdir error
+    // Ignore readdir failure.
   }
 
+  // Only download indexes that are missing or differ in byte length.
   const toDownload = [];
   for (const entry of indexEntries) {
     const fileName = path.basename(entry.relPath);
     const localPath = path.join(destIndexDir, fileName);
     if (fs.existsSync(localPath)) {
       try {
-        if (fs.statSync(localPath).size === entry.length) {
-          continue;
-        }
+        if (fs.statSync(localPath).size === entry.length) continue;
       } catch {
-        // Re-download on stat error
+        // Re-download on stat error.
       }
     }
     toDownload.push(entry);
@@ -661,9 +743,8 @@ async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
       const fileName = path.basename(entry.relPath);
       const localPath = path.join(destIndexDir, fileName);
       const tmpPath = `${localPath}.tmp-${process.pid}-${idx}`;
-      const urls = manifest.webseedBases.map(
-        (base) => `${base}${encodeURIComponent(manifest.torrentName)}/${entry.relPath.split('/').map(encodeURIComponent).join('/')}`
-      );
+      const urls = buildWebSeedUrls(manifest, entry.relPath);
+
       try {
         await downloadFileResilient(
           urls,
@@ -676,7 +757,11 @@ async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
           logFn(`Downloaded ${downloaded}/${toDownload.length} DriverPack index(es) over HTTPS...`);
         }
       } catch (err) {
-        try { fs.rmSync(tmpPath, { force: true }); } catch {}
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // Ignore temp cleanup failure.
+        }
         errors.push(`${fileName}: ${formatNetworkError(err)}`);
       }
     }
@@ -694,6 +779,10 @@ async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
   return { downloaded, total: indexEntries.length };
 }
 
+/**
+ * Downloads a single `.7z` DriverPack archive directly over SDIO's HTTPS WebSeed,
+ * validating both its 7-Zip magic header and exact manifest byte length.
+ */
 async function downloadDriverPackViaWebSeed(app, packName, fallbackDir, emitProgress) {
   const status = getSdioStatus(app);
   const safePackName = path.basename(packName);
@@ -711,6 +800,7 @@ async function downloadDriverPackViaWebSeed(app, packName, fallbackDir, emitProg
   fs.mkdirSync(targetDir, { recursive: true });
   const destPath = path.join(targetDir, safePackName);
 
+  // Reuse already-cached archive if header and exact size are intact.
   if (verify7zFileHeader(destPath, entry.length)) {
     return destPath;
   }
@@ -724,9 +814,7 @@ async function downloadDriverPackViaWebSeed(app, packName, fallbackDir, emitProg
     });
   }
 
-  const urls = manifest.webseedBases.map(
-    (base) => `${base}${encodeURIComponent(manifest.torrentName)}/${entry.relPath.split('/').map(encodeURIComponent).join('/')}`
-  );
+  const urls = buildWebSeedUrls(manifest, entry.relPath);
   await downloadFileResilient(
     urls,
     tmpPath,
@@ -739,13 +827,18 @@ async function downloadDriverPackViaWebSeed(app, packName, fallbackDir, emitProg
   return destPath;
 }
 
+/**
+ * Syncs SDIO DriverPack `.bin` indexes using HTTPS WebSeed first, falling back
+ * to SDIO's native engine only when zero local indexes exist after the HTTPS attempt.
+ */
 async function syncSdioIndexes(app, emitProgress) {
   const status = getSdioStatus(app);
   if (!status.installed || !status.exePath || !status.sdioDir) {
     throw new Error('Snappy Driver Installer Origin (SDIO) is not installed yet.');
   }
 
-  configureSdioCfg(status.sdioDir, true);
+  // Respect the user's persisted Expert Mode preference in sdio.cfg.
+  configureSdioCfg(status.sdioDir, status.expertMode);
   const beforeMap = getIndexSnapshot(status.indexesDir);
   const logs = [];
   const log = (msg) => {
@@ -770,37 +863,35 @@ async function syncSdioIndexes(app, emitProgress) {
 
   let fallbackLogs = [];
   const afterHttps = getSdioStatus(app);
-  if (afterHttps.indexCount === 0 || webseedError) {
-    if (afterHttps.indexCount === 0) {
-      if (emitProgress) {
-        emitProgress({
-          type: 'step',
-          message: 'Attempting fallback index sync via SDIO native BitTorrent engine...',
-        });
-      }
-      const res = await runSdioScript({
-        exePath: status.exePath,
-        sdioDir: status.sdioDir,
-        scriptLines: [
-          'enableinstall off',
-          'verbose 384',
-          'logging on',
-          'activetorrent 0',
-          'checkupdates',
-          'get indexes',
-          'end',
-        ],
-        timeoutMs: 90000,
-        onLogLine: (line) => {
-          if (emitProgress) emitProgress({ type: 'log', message: `[SDIO] ${line}` });
-        },
+  if (afterHttps.indexCount === 0) {
+    if (emitProgress) {
+      emitProgress({
+        type: 'step',
+        message: 'Attempting fallback index sync via SDIO native BitTorrent engine...',
       });
-      fallbackLogs = res.logs || [];
-      try {
-        fs.rmSync(res.jobDir, { recursive: true, force: true });
-      } catch {
-        // Ignore cleanup error
-      }
+    }
+    const res = await runSdioScript({
+      exePath: status.exePath,
+      sdioDir: status.sdioDir,
+      scriptLines: [
+        'enableinstall off',
+        'verbose 384',
+        'logging on',
+        'activetorrent 0',
+        'checkupdates',
+        'get indexes',
+        'end',
+      ],
+      timeoutMs: 90000,
+      onLogLine: (line) => {
+        if (emitProgress) emitProgress({ type: 'log', message: `[SDIO] ${line}` });
+      },
+    });
+    fallbackLogs = res.logs || [];
+    try {
+      fs.rmSync(res.jobDir, { recursive: true, force: true });
+    } catch {
+      // Ignore temp cleanup error.
     }
   }
 
@@ -824,14 +915,20 @@ async function syncSdioIndexes(app, emitProgress) {
     updatedIndexFiles,
     status: finalStatus,
     logs: [...logs, ...fallbackLogs],
-    error: finalStatus.indexCount === 0
-      ? `Could not download SDIO DriverPack indexes over HTTPS (${webseedError || 'network unreachable'}) or BitTorrent fallback. Check firewall/TLS access or click "Use Existing SDIO Folder".`
-      : undefined,
+    error:
+      finalStatus.indexCount === 0
+        ? `Could not download SDIO DriverPack indexes over HTTPS (${webseedError || 'network unreachable'}) or BitTorrent fallback. Check firewall/TLS access or click "Use Existing SDIO Folder".`
+        : undefined,
   };
 }
 
+// Guard against overlapping background auto-checks (e.g., startup + manual rescan).
 let activeAutoCheckPromise = null;
 
+/**
+ * Automatically bootstraps SDIO (if missing) or refreshes DriverPack `.bin`
+ * indexes in the background. Deduplicates concurrent calls via a shared promise.
+ */
 async function autoCheckSdioPacks(app, emitProgress) {
   if (process.platform !== 'win32') {
     return {
@@ -874,6 +971,10 @@ async function autoCheckSdioPacks(app, emitProgress) {
   return activeAutoCheckPromise;
 }
 
+/**
+ * Downloads and extracts the official SDIO Windows binary into `%APPDATA%/PatchBay/sdio`
+ * (or reuses an existing installation), writes `sdio.cfg`, and optionally syncs indexes.
+ */
 async function setupSdio(app, { syncIndexes = true, emitProgress }) {
   if (process.platform !== 'win32') {
     throw new Error('Snappy Driver Installer Origin setup is only supported on Windows.');
@@ -906,16 +1007,25 @@ async function setupSdio(app, { syncIndexes = true, emitProgress }) {
       );
 
       log(`Extracting SDIO to ${targetDir}...`, true);
-
       await new Promise((resolve, reject) => {
         const safeZip = zipPath.replace(/'/g, "''");
         const safeDest = targetDir.replace(/'/g, "''");
         execFile(
           'powershell.exe',
-          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -Path '${safeZip}' -DestinationPath '${safeDest}' -Force`],
+          [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            `Expand-Archive -Path '${safeZip}' -DestinationPath '${safeDest}' -Force`,
+          ],
           { windowsHide: true },
           (err, _out, stderr) => {
-            try { fs.rmSync(zipPath, { force: true }); } catch {}
+            try {
+              fs.rmSync(zipPath, { force: true });
+            } catch {
+              // Ignore temp zip cleanup failure.
+            }
             if (err) reject(new Error(stderr || err.message));
             else resolve();
           }
@@ -950,67 +1060,24 @@ async function setupSdio(app, { syncIndexes = true, emitProgress }) {
   }
 }
 
-// ---- Parsers for SDIO Expert DeviceList & Human-Readable DriverPack Indexes ----
+// ---------------------------------------------------------------------------
+// Parsers for SDIO DeviceList & Human-Readable DriverPack Indexes
+// ---------------------------------------------------------------------------
 
-function parseVersionTuple(v) {
-  if (!v || typeof v !== 'string') return null;
-  const clean = v.trim();
-  if (!/^\d+(?:\.\d+){1,3}$/.test(clean)) return null;
-  return clean.split('.').map((n) => parseInt(n, 10));
-}
-
-function compareVersions(a, b) {
-  const va = parseVersionTuple(a);
-  const vb = parseVersionTuple(b);
-  if (!va || !vb) return 0;
-  for (let i = 0; i < 4; i++) {
-    const na = va[i] || 0;
-    const nb = vb[i] || 0;
-    if (na > nb) return 1;
-    if (na < nb) return -1;
-  }
-  return 0;
-}
-
-function parseSdioDateToIso(raw) {
-  if (!raw) return 'Unknown';
-  const s = String(raw).trim();
-  const mdy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
-  if (mdy) {
-    const m = mdy[1].padStart(2, '0');
-    const d = mdy[2].padStart(2, '0');
-    return `${mdy[3]}-${m}-${d}`;
-  }
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const ms = Date.parse(s);
-  if (!isNaN(ms)) return new Date(ms).toISOString().split('T')[0];
-  return s;
-}
-
-function normalizeHwKey(hw) {
-  if (!hw) return '';
-  return String(hw).toUpperCase().trim();
-}
-
-function baseHwKey(hw) {
-  const u = normalizeHwKey(hw);
-  const pci = /^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/.exec(u);
-  if (pci) return pci[1];
-  const hda = /^(HDAUDIO\\FUNC_01&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/.exec(u);
-  if (hda) return hda[1];
-  const usb = /^(USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})/.exec(u);
-  if (usb) return usb[1];
-  return u.split('&SUBSYS_')[0].split('&REV_')[0];
-}
-
+/**
+ * Parses the structured text exported by SDIO's `writedevicelist` command.
+ * Extracts full HardwareIDs, CompatibleIDs, driver score, signature, and
+ * installed INF metadata for Expert Mode diagnostics.
+ *
+ * @param {string} content
+ */
 function parseDeviceListText(content) {
   const devices = [];
   if (!content) return devices;
 
   const blocks = content.split(/\r?\nDeviceInfo\r?\n/);
   for (let i = 1; i < blocks.length; i++) {
-    const block = blocks[i];
-    const lines = block.split(/\r?\n/);
+    const lines = blocks[i].split(/\r?\n/);
     const dev = {
       name: '',
       status: '',
@@ -1032,48 +1099,33 @@ function parseDeviceListText(content) {
     let section = 'dev';
     for (const rawLine of lines) {
       const line = rawLine.trimEnd();
-      if (!line.trim()) continue;
-      if (/^HardwareID$/i.test(line.trim())) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+
+      if (/^HardwareID$/i.test(trimmed)) {
         section = 'hwid';
         continue;
       }
-      if (/^CompatibleID$/i.test(line.trim())) {
+      if (/^CompatibleID$/i.test(trimmed)) {
         section = 'comp';
         continue;
       }
-      if (/^(?:Driver|Installed driver)$/i.test(line.trim()) || /^\s{2}Score:/i.test(line)) {
+      if (/^(?:Driver|Installed driver)$/i.test(trimmed) || /^\s{2}Score:/i.test(line)) {
         section = 'drv';
       }
 
-      if (section === 'hwid') {
-        const val = line.trim();
-        if (val && val !== 'NoID') {
-          if (/^(?:Name|Provider|Date|Version|HWID|inf|Score|Signat):/i.test(val)) {
-            section = 'drv';
-          } else {
-            dev.hardwareIds.push(val);
-            continue;
-          }
+      if (section === 'hwid' || section === 'comp') {
+        if (trimmed === 'NoID') continue;
+        if (RE_DRV_FIELD_START.test(trimmed)) {
+          section = 'drv';
         } else {
+          if (section === 'hwid') dev.hardwareIds.push(trimmed);
+          else dev.compatibleIds.push(trimmed);
           continue;
         }
       }
 
-      if (section === 'comp') {
-        const val = line.trim();
-        if (val && val !== 'NoID') {
-          if (/^(?:Name|Provider|Date|Version|HWID|inf|Score|Signat):/i.test(val)) {
-            section = 'drv';
-          } else {
-            dev.compatibleIds.push(val);
-            continue;
-          }
-        } else {
-          continue;
-        }
-      }
-
-      const kv = /^\s*([A-Za-z0-9_]+):?\s+(.*)$/.exec(line);
+      const kv = RE_KEY_VALUE.exec(line);
       if (!kv) continue;
       const key = kv[1].toLowerCase();
       const val = kv[2].trim();
@@ -1104,7 +1156,18 @@ function parseDeviceListText(content) {
   return devices;
 }
 
-function parseHumanReadableIndexFile(filePath, packFilesSet) {
+/**
+ * Parses a human-readable SDIO index file exported via `-index_hr -output_dir`.
+ *
+ * When `hwidFilter` is provided (`{ exactSet, baseSet }`), only HWIDs belonging
+ * to the host machine are retained, avoiding hundreds of thousands of irrelevant
+ * object allocations across all 117+ DriverPack indexes.
+ *
+ * @param {string} filePath
+ * @param {Set<string>} packFilesSet - Lowercased `.7z` filenames present locally.
+ * @param {{ exactSet: Set<string>, baseSet: Set<string> }} [hwidFilter]
+ */
+function parseHumanReadableIndexFile(filePath, packFilesSet, hwidFilter) {
   const txtName = path.basename(filePath);
   const packBase = txtName.replace(/\.txt$/i, '');
   const expectedPack = `${packBase}.7z`;
@@ -1126,15 +1189,20 @@ function parseHumanReadableIndexFile(filePath, packFilesSet) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // New INF block in SDIO -index_hr output:
-    //   "**dir\driver.inf" or "  dir\driver.inf (12345 bytes)" or "[dir\driver.inf]"
+    // Detect start of a new INF block in SDIO `-index_hr` output.
     let infCandidate = null;
-    const starHeader = /^\*\*(.+\.inf)\s*$/i.exec(trimmed);
-    const bytesHeader = /^(.+?\.inf)\s+\(\d+\s+bytes\)$/i.exec(trimmed);
-    const bracketHeader = /^(?:!!!)?\[([^\]]+\.inf)\]$/i.exec(trimmed);
-    if (starHeader) infCandidate = starHeader[1];
-    else if (bytesHeader) infCandidate = bytesHeader[1];
-    else if (bracketHeader) infCandidate = bracketHeader[1];
+    const starHeader = RE_STAR_INF_HEADER.exec(trimmed);
+    if (starHeader) {
+      infCandidate = starHeader[1];
+    } else {
+      const bytesHeader = RE_BYTES_INF_HEADER.exec(trimmed);
+      if (bytesHeader) {
+        infCandidate = bytesHeader[1];
+      } else {
+        const bracketHeader = RE_BRACKET_INF_HEADER.exec(trimmed);
+        if (bracketHeader) infCandidate = bracketHeader[1];
+      }
+    }
 
     if (infCandidate) {
       flushCurrent();
@@ -1159,31 +1227,30 @@ function parseHumanReadableIndexFile(filePath, packFilesSet) {
 
     if (!currentInf) continue;
 
-    // Key-value metadata printed with '    %-28s%s' (space-aligned or '=' delimited)
-    const drvVer = /^driverver(?:\s*=\s*|\s+)(.+)$/i.exec(trimmed);
+    const drvVer = RE_DRIVER_VER.exec(trimmed);
     if (drvVer) {
       const parts = drvVer[1].split(',').map((s) => s.trim());
       if (parts.length >= 2) {
         currentInf.date = parts[0];
-        currentInf.isoDate = parseSdioDateToIso(parts[0]);
+        currentInf.isoDate = formatDriverDateIso(parts[0]);
         currentInf.version = parts[1];
       }
       continue;
     }
 
-    const prov = /^provider(?:\s*=\s*|\s+)(.+)$/i.exec(trimmed);
+    const prov = RE_PROVIDER.exec(trimmed);
     if (prov) {
       currentInf.provider = prov[1].trim();
       continue;
     }
 
-    const cls = /^class(?:\s*=\s*|\s+)(.+)$/i.exec(trimmed);
+    const cls = RE_CLASS.exec(trimmed);
     if (cls) {
       currentInf.driverClass = cls[1].trim();
       continue;
     }
 
-    const cat = /^catalogfile(?:\.ntamd64|\.ntx86|\.nt)?(?:\s*=\s*|\s+)(.+)$/i.exec(trimmed);
+    const cat = RE_CATALOG_FILE.exec(trimmed);
     if (cat) {
       if (/\.ntamd64/i.test(trimmed) || !currentInf.catalogFile) {
         currentInf.catalogFile = cat[1].trim();
@@ -1193,21 +1260,27 @@ function parseHumanReadableIndexFile(filePath, packFilesSet) {
       continue;
     }
 
-    const disp = /^driverpackagedisplayname(?:\s*=\s*|\s+)(.+)$/i.exec(trimmed);
+    const disp = RE_DISPLAY_NAME.exec(trimmed);
     if (disp) {
       currentInf.displayName = disp[1].trim();
       continue;
     }
 
-    // Check architecture hints on section markers like {NTAMD64.10.0}
+    // Track architecture hints from section markers like `{NTAMD64.10.0}`.
     if (/ntamd64|amd64/i.test(trimmed)) currentInf.archHints.add('x64');
     if (/ntarm64|arm64/i.test(trimmed)) currentInf.archHints.add('arm64');
 
-    // HWID token inside INF entry
-    const hwidMatch = /\b((?:PCI|USB|HDAUDIO|ACPI|BTH(?:HF|LE|MODEM|MS)?|HID|SCSI|IDE|UMB)\\[A-Z0-9_&\\-]{4,})/i.exec(trimmed);
+    const hwidMatch = RE_HWID_TOKEN.exec(trimmed);
     if (hwidMatch) {
       const cleanId = hwidMatch[1].toUpperCase();
-      currentInf.hwids.push(cleanId);
+      if (!hwidFilter) {
+        currentInf.hwids.push(cleanId);
+      } else if (
+        hwidFilter.exactSet.has(cleanId) ||
+        hwidFilter.baseSet.has(baseHwKey(cleanId))
+      ) {
+        currentInf.hwids.push(cleanId);
+      }
     }
   }
 
@@ -1215,6 +1288,14 @@ function parseHumanReadableIndexFile(filePath, packFilesSet) {
   return entries;
 }
 
+/**
+ * Runs a headless SDIO scan against local `.bin` DriverPack indexes and matches
+ * every WMI device against exact HWID, base HWID (`VEN_XXXX&DEV_YYYY`), and
+ * CompatibleID tiers.
+ *
+ * @param {import('electron').App} app
+ * @param {Record<string, unknown>[]} wmiDrivers
+ */
 async function runSdioExpertScan(app, wmiDrivers) {
   const status = getSdioStatus(app);
   if (!status.installed || !status.exePath || !status.sdioDir || status.indexCount === 0) {
@@ -1228,7 +1309,8 @@ async function runSdioExpertScan(app, wmiDrivers) {
     };
   }
 
-  configureSdioCfg(status.sdioDir, true);
+  // Keep sdio.cfg aligned with the user's configured Expert Mode setting.
+  configureSdioCfg(status.sdioDir, status.expertMode);
 
   const scanRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-sdio-scan-'));
   const hrDir = path.join(scanRoot, 'indexes_hr');
@@ -1236,7 +1318,7 @@ async function runSdioExpertScan(app, wmiDrivers) {
   fs.mkdirSync(hrDir, { recursive: true });
 
   const runRes = await runSdioScript({
-    exePath: status.sdioDir ? status.exePath : '',
+    exePath: status.exePath,
     sdioDir: status.sdioDir,
     extraArgs: ['-failsafe', '-index_hr', `-output_dir:${hrDir}`],
     scriptLines: [
@@ -1250,18 +1332,39 @@ async function runSdioExpertScan(app, wmiDrivers) {
     timeoutMs: 90000,
   });
 
-  // 1. Parse devicelist.txt written by SDIO
+  // 1. Parse devicelist.txt written by SDIO for full HardwareID + CompatibleID chains.
   let sdioDevices = [];
   try {
     if (fs.existsSync(devListPath)) {
-      const devTxt = fs.readFileSync(devListPath, 'utf8');
-      sdioDevices = parseDeviceListText(devTxt);
+      sdioDevices = parseDeviceListText(fs.readFileSync(devListPath, 'utf8'));
     }
   } catch {
-    // Ignore read error
+    // Ignore devicelist read failure; WMI HWIDs still allow matching.
   }
 
-  // 2. Parse human-readable indexes exported via -index_hr -output_dir
+  // 2. Build a host-only HWID filter set BEFORE parsing 100+ human-readable index files.
+  //    This avoids allocating hundreds of thousands of unrelated HWID entries.
+  const hostExactHwids = new Set();
+  const hostBaseHwids = new Set();
+  const registerHostHwid = (raw) => {
+    const norm = normalizeHwKey(raw);
+    if (!norm) return;
+    hostExactHwids.add(norm);
+    const base = baseHwKey(norm);
+    if (base) hostBaseHwids.add(base);
+  };
+
+  for (const drv of wmiDrivers) {
+    registerHostHwid(drv.HardWareID || drv.DeviceID || '');
+  }
+  for (const dev of sdioDevices) {
+    registerHostHwid(dev.hwidReg);
+    for (const h of dev.hardwareIds) registerHostHwid(h);
+    for (const c of dev.compatibleIds) registerHostHwid(c);
+  }
+  const hwidFilter = { exactSet: hostExactHwids, baseSet: hostBaseHwids };
+
+  // 3. Parse only matching entries from exported human-readable indexes.
   const packSet = new Set(status.packFiles.map((f) => f.toLowerCase()));
   const exactIndexMap = new Map();
   const baseIndexMap = new Map();
@@ -1269,18 +1372,20 @@ async function runSdioExpertScan(app, wmiDrivers) {
   try {
     const hrFiles = collectFilesRecursive(hrDir, (n) => /\.txt$/i.test(n));
     for (const file of hrFiles) {
-      const infEntries = parseHumanReadableIndexFile(file, packSet);
+      const infEntries = parseHumanReadableIndexFile(file, packSet, hwidFilter);
       for (const inf of infEntries) {
-        // Filter out ARM64-only or x86-only entries on x64 Windows
+        // Filter out ARM64-only or x86-only driver packages on x64 Windows.
         if (inf.archHints.has('arm64') && !inf.archHints.has('x64')) continue;
         if (inf.archHints.has('x86') && !inf.archHints.has('x64') && !/x64|64/i.test(inf.infPath)) continue;
 
         for (const hwid of inf.hwids) {
           const norm = normalizeHwKey(hwid);
           const base = baseHwKey(hwid);
-          if (!exactIndexMap.has(norm)) exactIndexMap.set(norm, []);
-          exactIndexMap.get(norm).push({ ...inf, matchedHwid: norm, matchTier: 'exact_hwid' });
-          if (base && base !== norm) {
+          if (hostExactHwids.has(norm)) {
+            if (!exactIndexMap.has(norm)) exactIndexMap.set(norm, []);
+            exactIndexMap.get(norm).push({ ...inf, matchedHwid: norm, matchTier: 'exact_hwid' });
+          }
+          if (base && base !== norm && hostBaseHwids.has(base)) {
             if (!baseIndexMap.has(base)) baseIndexMap.set(base, []);
             baseIndexMap.get(base).push({ ...inf, matchedHwid: norm, matchTier: 'base_hwid' });
           }
@@ -1288,14 +1393,22 @@ async function runSdioExpertScan(app, wmiDrivers) {
       }
     }
   } catch {
-    // Ignore parse error
+    // Ignore partial index parse failure.
   }
 
-  // Cleanup scan temp dirs
-  try { fs.rmSync(runRes.jobDir, { recursive: true, force: true }); } catch {}
-  try { fs.rmSync(scanRoot, { recursive: true, force: true }); } catch {}
+  // Always remove temporary exported `.txt` indexes and script directories.
+  try {
+    fs.rmSync(runRes.jobDir, { recursive: true, force: true });
+  } catch {
+    // Ignore cleanup error.
+  }
+  try {
+    fs.rmSync(scanRoot, { recursive: true, force: true });
+  } catch {
+    // Ignore cleanup error.
+  }
 
-  // Map SDIO devicelist entries for quick Expert Mode lookup by normalized HWID or DeviceName
+  // 4. Index SDIO devicelist entries for O(1) Expert Mode metadata lookup.
   const sdioDevByHw = new Map();
   const sdioDevByName = new Map();
   for (const d of sdioDevices) {
@@ -1308,6 +1421,7 @@ async function runSdioExpertScan(app, wmiDrivers) {
   const expertByDeviceKey = {};
   let matchedCount = 0;
   let updateCount = 0;
+  const tierRank = { exact_hwid: 3, base_hwid: 2, compatible_id: 1 };
 
   for (const drv of wmiDrivers) {
     const devName = String(drv.DeviceName || '').trim();
@@ -1321,11 +1435,9 @@ async function runSdioExpertScan(app, wmiDrivers) {
       sdioDevByName.get(devName.toLowerCase()) ||
       null;
 
-    // Collect full HWID search order (from SDIO devicelist HardwareIDs + WMI HardWareID + CompatibleIDs)
+    // Collect full HWID search order: SDIO HardwareIDs -> WMI HardWareID -> CompatibleIDs.
     const searchHwids = [];
-    if (sdioDev) {
-      searchHwids.push(...sdioDev.hardwareIds);
-    }
+    if (sdioDev) searchHwids.push(...sdioDev.hardwareIds);
     if (rawHw) searchHwids.push(rawHw);
     const compHwids = sdioDev ? sdioDev.compatibleIds : [];
 
@@ -1364,8 +1476,6 @@ async function runSdioExpertScan(app, wmiDrivers) {
     collectCandidates(compHwids, true);
 
     const candidates = Array.from(candidateMap.values()).sort((a, b) => {
-      // Exact HWID preferred over base/compatible, then highest version
-      const tierRank = { exact_hwid: 3, base_hwid: 2, compatible_id: 1 };
       const tDiff = (tierRank[b.matchTier] || 0) - (tierRank[a.matchTier] || 0);
       if (tDiff !== 0) return tDiff;
       return compareVersions(b.version, a.version);
@@ -1400,6 +1510,10 @@ async function runSdioExpertScan(app, wmiDrivers) {
   };
 }
 
+/**
+ * Launches the native SDIO GUI in Expert Mode via PowerShell `Start-Process`
+ * (which respects SDIO's UAC manifest), falling back to `shell.openPath`.
+ */
 async function launchSdioExpertGui(app) {
   const status = getSdioStatus(app);
   if (!status.installed || !status.exePath || !status.sdioDir) {
@@ -1408,7 +1522,6 @@ async function launchSdioExpertGui(app) {
       error: 'Snappy Driver Installer Origin executable was not found. Setup or select your SDIO folder first.',
     };
   }
-  configureSdioCfg(status.sdioDir, true);
 
   if (process.platform !== 'win32') {
     return { success: false, error: 'SDIO Expert GUI is supported on Windows only.' };
@@ -1429,7 +1542,6 @@ async function launchSdioExpertGui(app) {
           return;
         }
         const msg = (stderr || err.message || '').trim();
-        // Fallback via Electron shell.openPath if PowerShell Start-Process fails
         try {
           const electron = require('electron');
           if (electron?.shell?.openPath) {
@@ -1440,7 +1552,7 @@ async function launchSdioExpertGui(app) {
             return;
           }
         } catch {
-          // Ignore shell fallback error
+          // Ignore shell fallback error.
         }
         resolve({ success: false, error: msg || 'Failed to launch SDIO Expert GUI.' });
       }
@@ -1458,5 +1570,9 @@ module.exports = {
   downloadDriverPackViaWebSeed,
   runSdioExpertScan,
   launchSdioExpertGui,
+  // Pure helpers exported for deterministic offline unit tests in `tests/core/`.
   compareVersions,
+  decodeBencode,
+  parseDeviceListText,
+  parseHumanReadableIndexFile,
 };

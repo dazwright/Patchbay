@@ -1,3 +1,18 @@
+/**
+ * @fileoverview Interactive CAD motherboard bus topology canvas.
+ *
+ * Arranges detected drivers into up to 3 topological tiers below the PCIe Root
+ * Complex / CPU Host hub (Tier 1: CPU Direct, Tier 2: Chipset/PCH, Tier 3:
+ * Downstream USB/peripheral hubs) and dynamically renders orthogonal Manhattan
+ * SVG bus traces plus dashed inter-driver protocol links.
+ *
+ * Performance notes:
+ *   - Uses O(1) `Set`/`Map` lookups (`driverById`, `visibleIdSet`) inside the
+ *     node grid so 150+ real Windows drivers render smoothly.
+ *   - Throttles `getBoundingClientRect()` trace recalculation on scroll via
+ *     `requestAnimationFrame` to avoid synchronous layout thrashing.
+ */
+
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { Cpu, Check, Terminal, Link2 } from 'lucide-react';
 import { DriverItem, SystemSpecs, UpdateSeverity } from '../types/driver';
@@ -33,6 +48,15 @@ interface BusTrace {
   label?: string;
 }
 
+/** Maps a driver's update severity to the PatchBay CAD Blueprint accent color. */
+function getStatusColor(severity: UpdateSeverity): string {
+  if (severity === 'critical') return '#F43F5E'; // Signal Rose
+  if (severity === 'recommended' || severity === 'optional' || severity === 'warning') {
+    return '#FBBF24'; // Telemetry Amber
+  }
+  return '#34D399'; // Phosphor Emerald
+}
+
 export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   specs,
   drivers,
@@ -52,17 +76,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   const canvasRef = useRef<HTMLDivElement>(null);
   const hubRef = useRef<HTMLDivElement>(null);
   const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const scrollRafRef = useRef<number | null>(null);
   const [traces, setTraces] = useState<BusTrace[]>([]);
 
   const outdatedCount = useMemo(
     () => drivers.filter((d) => d.severity !== 'up_to_date').length,
     [drivers]
   );
-
-  const upToDateCount = useMemo(
-    () => drivers.filter((d) => d.severity === 'up_to_date').length,
-    [drivers]
-  );
+  const upToDateCount = drivers.length - outdatedCount;
 
   const visibleDrivers = useMemo(
     () =>
@@ -72,15 +93,19 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     [drivers, showUpToDate, keepVisibleIds]
   );
 
+  const visibleIdSet = useMemo(
+    () => new Set(visibleDrivers.map((d) => d.id)),
+    [visibleDrivers]
+  );
+
   const driverById = useMemo(() => {
     const map = new Map<string, DriverItem>();
     drivers.forEach((d) => map.set(d.id, d));
     return map;
   }, [drivers]);
 
-  // Organize visible drivers into motherboard topological bus tiers (Tier 1 = CPU Direct, Tier 2 = Chipset/PCH, Tier 3 = Downstream)
+  // Organize visible drivers into motherboard topological bus tiers (Tier 1 -> Tier 3).
   const tiers = useMemo(() => {
-    const visibleSet = new Set(visibleDrivers.map((d) => d.id));
     const depthCache = new Map<string, number>();
 
     const getDepth = (id: string, visited = new Set<string>()): number => {
@@ -89,7 +114,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       visited.add(id);
 
       const drv = driverById.get(id);
-      if (!drv || !drv.parentId || !visibleSet.has(drv.parentId)) {
+      if (!drv || !drv.parentId || !visibleIdSet.has(drv.parentId)) {
         depthCache.set(id, 1);
         return 1;
       }
@@ -110,8 +135,9 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     });
 
     return [t1, t2, t3].filter((tier) => tier.length > 0);
-  }, [visibleDrivers, driverById]);
+  }, [visibleDrivers, visibleIdSet, driverById]);
 
+  /** Measures rendered DOM boxes and computes orthogonal SVG bus & peer traces. */
   const computeTraces = useCallback(() => {
     const container = canvasRef.current;
     const hub = hubRef.current;
@@ -134,16 +160,15 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     });
 
     const hubBox = toLocal(hRect);
-    const visibleSet = new Set(visibleDrivers.map((d) => d.id));
     const nextTraces: BusTrace[] = [];
 
-    // 1. Hierarchical parent -> child bus traces (Root Complex -> Tier 1 -> Tier 2 -> Tier 3)
+    // 1. Hierarchical parent -> child bus traces (Root Complex -> Tier 1 -> Tier 2 -> Tier 3).
     visibleDrivers.forEach((drv, idx) => {
       const childEl = nodeRefs.current[drv.id];
       if (!childEl) return;
       const childBox = toLocal(childEl.getBoundingClientRect());
 
-      const hasVisibleParent = !!(drv.parentId && visibleSet.has(drv.parentId));
+      const hasVisibleParent = !!(drv.parentId && visibleIdSet.has(drv.parentId));
       const parentEl = hasVisibleParent ? nodeRefs.current[drv.parentId!] : null;
       const parentBox = parentEl ? toLocal(parentEl.getBoundingClientRect()) : hubBox;
 
@@ -152,18 +177,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       const endX = childBox.cx;
       const endY = childBox.top;
 
-      // Orthogonal Manhattan bus routing channel in the gap between tiers
+      // Orthogonal Manhattan bus routing channel placed in the gap between tiers.
       const rawGap = endY - startY;
       const railOffset = hasVisibleParent ? 16 : 18 + (idx % 2) * 3;
-      const midY =
-        rawGap > 12
-          ? startY + Math.min(rawGap * 0.5, railOffset)
-          : startY + 10;
+      const midY = rawGap > 12 ? startY + Math.min(rawGap * 0.5, railOffset) : startY + 10;
 
       const d = `M ${startX.toFixed(1)} ${startY.toFixed(1)} V ${midY.toFixed(1)} H ${endX.toFixed(1)} V ${endY.toFixed(1)}`;
       const isHighlighted =
-        drv.id === selectedNodeId ||
-        (hasVisibleParent && drv.parentId === selectedNodeId);
+        drv.id === selectedNodeId || (hasVisibleParent && drv.parentId === selectedNodeId);
 
       nextTraces.push({
         id: `bus-${drv.id}`,
@@ -177,7 +198,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       });
     });
 
-    // 2. Peer inter-driver signal / protocol links (deduplicated undirected pairs)
+    // 2. Deduplicated undirected peer protocol links (e.g., GPU <-> HD Audio).
     const seenPairs = new Set<string>();
     visibleDrivers.forEach((drv) => {
       if (!drv.peerLinks) return;
@@ -186,7 +207,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       const srcBox = toLocal(srcEl.getBoundingClientRect());
 
       drv.peerLinks.forEach((link) => {
-        if (!visibleSet.has(link.targetId)) return;
+        if (!visibleIdSet.has(link.targetId)) return;
         const pairKey = [drv.id, link.targetId].sort().join('--');
         if (seenPairs.has(pairKey)) return;
         seenPairs.add(pairKey);
@@ -203,7 +224,6 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
 
         const sameRow = Math.abs(srcBox.cy - dstBox.cy) < 40;
         if (sameRow) {
-          // Connect nearest left/right sides with a clean bottom-routed CAD detour or horizontal bridge
           const leftToRight = srcBox.cx < dstBox.cx;
           startX = leftToRight ? srcBox.right : srcBox.left;
           startY = srcBox.cy + 14;
@@ -212,7 +232,6 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           const midX = (startX + endX) / 2;
           d = `M ${startX.toFixed(1)} ${startY.toFixed(1)} H ${midX.toFixed(1)} V ${endY.toFixed(1)} H ${endX.toFixed(1)}`;
         } else {
-          // Cross-tier peer link: connect outer side ports cleanly
           const srcLeftOfDst = srcBox.cx <= dstBox.cx;
           startX = srcLeftOfDst ? srcBox.right - 14 : srcBox.left + 14;
           startY = srcBox.bottom;
@@ -220,7 +239,6 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           endY = dstBox.top;
 
           if (srcBox.top > dstBox.bottom) {
-            // dst is above src
             startY = srcBox.top;
             endY = dstBox.bottom;
           }
@@ -228,47 +246,73 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           d = `M ${startX.toFixed(1)} ${startY.toFixed(1)} V ${midY.toFixed(1)} H ${endX.toFixed(1)} V ${endY.toFixed(1)}`;
         }
 
-        const midX = (startX + endX) / 2;
-        const midY = (startY + endY) / 2;
-        const active = drv.id === selectedNodeId || link.targetId === selectedNodeId;
-
         nextTraces.push({
           id: `peer-${pairKey}`,
           d,
-          active,
+          active: drv.id === selectedNodeId || link.targetId === selectedNodeId,
           kind: 'peer',
           startX,
           startY,
           endX,
           endY,
-          midX,
-          midY,
+          midX: (startX + endX) / 2,
+          midY: (startY + endY) / 2,
           label: link.label,
         });
       });
     });
 
     setTraces(nextTraces);
-  }, [visibleDrivers, selectedNodeId]);
+  }, [visibleDrivers, visibleIdSet, selectedNodeId]);
+
+  /** Schedules at most one trace recalculation per animation frame during scroll/resize. */
+  const scheduleComputeTraces = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      computeTraces();
+    });
+  }, [computeTraces]);
 
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => computeTraces());
-    const observer = new ResizeObserver(() => computeTraces());
+    const observer = new ResizeObserver(() => scheduleComputeTraces());
     if (canvasRef.current) observer.observe(canvasRef.current);
-    window.addEventListener('resize', computeTraces);
+    window.addEventListener('resize', scheduleComputeTraces);
     return () => {
       window.cancelAnimationFrame(raf);
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
       observer.disconnect();
-      window.removeEventListener('resize', computeTraces);
+      window.removeEventListener('resize', scheduleComputeTraces);
     };
-  }, [computeTraces, showUpToDate]);
+  }, [computeTraces, scheduleComputeTraces, showUpToDate]);
 
-  const getStatusColor = (severity: UpdateSeverity) => {
-    if (severity === 'critical') return '#F43F5E'; // Signal Rose
-    if (severity === 'recommended' || severity === 'optional' || severity === 'warning')
-      return '#FBBF24'; // Telemetry Amber
-    return '#34D399'; // Phosphor Emerald
-  };
+  // Partition traces in a single pass so inactive lines render underneath active highlights.
+  const groupedTraces = useMemo(() => {
+    const inactiveBus: BusTrace[] = [];
+    const inactivePeer: BusTrace[] = [];
+    const activeBus: BusTrace[] = [];
+    const activePeer: BusTrace[] = [];
+    const activePeerLabels: BusTrace[] = [];
+
+    for (const t of traces) {
+      if (t.kind === 'bus') {
+        if (t.active) activeBus.push(t);
+        else inactiveBus.push(t);
+      } else if (t.active) {
+        activePeer.push(t);
+        if (t.label && t.midX !== undefined && t.midY !== undefined) {
+          activePeerLabels.push(t);
+        }
+      } else {
+        inactivePeer.push(t);
+      }
+    }
+    return { inactiveBus, inactivePeer, activeBus, activePeer, activePeerLabels };
+  }, [traces]);
 
   return (
     <section className="flex-1 min-w-0 flex flex-col cad-grid-bg relative overflow-hidden">
@@ -285,7 +329,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           </span>
         </div>
 
-        {/* Checkbox to show all up-to-date drivers and inter-driver links (OFF by default) */}
+        {/* Toggle visibility of verified up-to-date nodes (OFF by default to focus on updates) */}
         <label className="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-[#0A131F] border border-sky-500/25 hover:border-[#38BDF8]/60 cursor-pointer transition-colors">
           <input
             type="checkbox"
@@ -311,7 +355,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       {/* Main Topology Workspace */}
       <div
         ref={canvasRef}
-        onScroll={computeTraces}
+        onScroll={scheduleComputeTraces}
         className="flex-1 relative overflow-y-auto px-5 lg:px-7 py-4 flex flex-col justify-between gap-6"
       >
         {/* Dynamic SVG Bus & Inter-Driver Trace Layer */}
@@ -320,102 +364,88 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           style={{ minHeight: '100%' }}
           aria-hidden="true"
         >
-          {/* Inactive Bus Traces */}
-          {traces
-            .filter((t) => t.kind === 'bus' && !t.active)
-            .map((t) => (
-              <g key={t.id}>
-                <path
-                  d={t.d}
-                  fill="none"
-                  stroke="rgba(56, 189, 248, 0.22)"
-                  strokeWidth="1.5"
-                  strokeLinejoin="round"
-                />
-                <circle cx={t.endX} cy={t.endY} r="2.5" fill="rgba(56, 189, 248, 0.45)" />
-              </g>
-            ))}
+          {groupedTraces.inactiveBus.map((t) => (
+            <g key={t.id}>
+              <path
+                d={t.d}
+                fill="none"
+                stroke="rgba(56, 189, 248, 0.22)"
+                strokeWidth="1.5"
+                strokeLinejoin="round"
+              />
+              <circle cx={t.endX} cy={t.endY} r="2.5" fill="rgba(56, 189, 248, 0.45)" />
+            </g>
+          ))}
 
-          {/* Inactive Peer Inter-Driver Links */}
-          {traces
-            .filter((t) => t.kind === 'peer' && !t.active)
-            .map((t) => (
-              <g key={t.id}>
-                <path
-                  d={t.d}
-                  fill="none"
-                  stroke="rgba(52, 211, 153, 0.3)"
-                  strokeWidth="1.25"
-                  strokeDasharray="4 3"
-                  strokeLinejoin="round"
-                />
-                <circle cx={t.startX} cy={t.startY} r="2.2" fill="rgba(52, 211, 153, 0.55)" />
-                <circle cx={t.endX} cy={t.endY} r="2.2" fill="rgba(52, 211, 153, 0.55)" />
-              </g>
-            ))}
+          {groupedTraces.inactivePeer.map((t) => (
+            <g key={t.id}>
+              <path
+                d={t.d}
+                fill="none"
+                stroke="rgba(52, 211, 153, 0.3)"
+                strokeWidth="1.25"
+                strokeDasharray="4 3"
+                strokeLinejoin="round"
+              />
+              <circle cx={t.startX} cy={t.startY} r="2.2" fill="rgba(52, 211, 153, 0.55)" />
+              <circle cx={t.endX} cy={t.endY} r="2.2" fill="rgba(52, 211, 153, 0.55)" />
+            </g>
+          ))}
 
-          {/* Active Bus Traces */}
-          {traces
-            .filter((t) => t.kind === 'bus' && t.active)
-            .map((t) => (
-              <g key={t.id}>
-                <path
-                  d={t.d}
-                  fill="none"
-                  stroke="rgba(56, 189, 248, 0.25)"
-                  strokeWidth="5"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d={t.d}
-                  fill="none"
-                  stroke="#38BDF8"
-                  strokeWidth="2"
-                  strokeLinejoin="round"
-                />
-                <circle cx={t.startX} cy={t.startY} r="3" fill="#38BDF8" />
-                <circle cx={t.endX} cy={t.endY} r="3" fill="#38BDF8" />
-              </g>
-            ))}
+          {groupedTraces.activeBus.map((t) => (
+            <g key={t.id}>
+              <path
+                d={t.d}
+                fill="none"
+                stroke="rgba(56, 189, 248, 0.25)"
+                strokeWidth="5"
+                strokeLinejoin="round"
+              />
+              <path
+                d={t.d}
+                fill="none"
+                stroke="#38BDF8"
+                strokeWidth="2"
+                strokeLinejoin="round"
+              />
+              <circle cx={t.startX} cy={t.startY} r="3" fill="#38BDF8" />
+              <circle cx={t.endX} cy={t.endY} r="3" fill="#38BDF8" />
+            </g>
+          ))}
 
-          {/* Active Peer Inter-Driver Links */}
-          {traces
-            .filter((t) => t.kind === 'peer' && t.active)
-            .map((t) => (
-              <g key={t.id}>
-                <path
-                  d={t.d}
-                  fill="none"
-                  stroke="rgba(52, 211, 153, 0.25)"
-                  strokeWidth="4.5"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d={t.d}
-                  fill="none"
-                  stroke="#34D399"
-                  strokeWidth="1.75"
-                  strokeDasharray="5 3"
-                  strokeLinejoin="round"
-                />
-                <circle cx={t.startX} cy={t.startY} r="3" fill="#34D399" />
-                <circle cx={t.endX} cy={t.endY} r="3" fill="#34D399" />
-              </g>
-            ))}
+          {groupedTraces.activePeer.map((t) => (
+            <g key={t.id}>
+              <path
+                d={t.d}
+                fill="none"
+                stroke="rgba(52, 211, 153, 0.25)"
+                strokeWidth="4.5"
+                strokeLinejoin="round"
+              />
+              <path
+                d={t.d}
+                fill="none"
+                stroke="#34D399"
+                strokeWidth="1.75"
+                strokeDasharray="5 3"
+                strokeLinejoin="round"
+              />
+              <circle cx={t.startX} cy={t.startY} r="3" fill="#34D399" />
+              <circle cx={t.endX} cy={t.endY} r="3" fill="#34D399" />
+            </g>
+          ))}
         </svg>
 
         {/* Active Peer Link Midpoint Badges */}
-        {traces
-          .filter((t) => t.kind === 'peer' && t.active && t.label && t.midX !== undefined && t.midY !== undefined)
-          .map((t) => (
-            <div
-              key={`badge-${t.id}`}
-              style={{ left: `${t.midX}px`, top: `${t.midY}px` }}
-              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-20 px-1.5 py-0.5 rounded bg-[#070D14]/95 border border-[#34D399]/60 font-mono text-[9px] text-[#34D399] whitespace-nowrap shadow"
-            >
-              {t.label}
-            </div>
-          ))}
+        {groupedTraces.activePeerLabels.map((t) => (
+          <div
+            key={`badge-${t.id}`}
+            style={{ left: `${t.midX}px`, top: `${t.midY}px` }}
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-20 px-1.5 py-0.5 rounded bg-[#070D14]/95 border border-[#34D399]/60 font-mono text-[9px] text-[#34D399] whitespace-nowrap shadow"
+          >
+            {t.label}
+          </div>
+        ))}
 
         {/* Central PCIe Root Complex / CPU Host Hub */}
         <div className="relative z-10 flex justify-center pt-1">
@@ -516,9 +546,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                   const isOutdated = node.severity !== 'up_to_date';
                   const parentDriver = node.parentId ? driverById.get(node.parentId) : undefined;
                   const visibleParentName =
-                    parentDriver && visibleDrivers.some((v) => v.id === parentDriver.id)
-                      ? parentDriver.busLane
-                      : null;
+                    parentDriver && visibleIdSet.has(parentDriver.id) ? parentDriver.busLane : null;
 
                   return (
                     <div
@@ -557,7 +585,6 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                           </span>
                         </div>
 
-                        {/* Staging Toggle Checkbox */}
                         <button
                           type="button"
                           disabled={!isOutdated}

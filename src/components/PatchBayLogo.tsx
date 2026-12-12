@@ -1,12 +1,14 @@
+/**
+ * @fileoverview Vector SVG emblem for PatchBay: four circular patch-panel jack
+ * nodes linked by sky-blue and phosphor-emerald bus signal traces.
+ */
+
 import React from 'react';
 
 interface PatchBayLogoProps {
   className?: string;
 }
 
-/**
- * Modular hardware patchbay emblem: four circular jack nodes connected by clean signal routing lines.
- */
 export const PatchBayLogo: React.FC<PatchBayLogoProps> = ({ className = 'w-7 h-7' }) => {
   return (
     <svg
@@ -27,12 +29,7 @@ export const PatchBayLogo: React.FC<PatchBayLogoProps> = ({ className = 'w-7 h-7
         strokeWidth="1.25"
       />
       {/* Signal routing traces */}
-      <path
-        d="M12 12H28"
-        stroke="#38BDF8"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
+      <path d="M12 12H28" stroke="#38BDF8" strokeWidth="2" strokeLinecap="round" />
       <path
         d="M12 12L17 20H23L28 28"
         stroke="#38BDF8"

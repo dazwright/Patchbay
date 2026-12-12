@@ -1,6 +1,5 @@
 {
-  "name": "PulseDriver - PC Driver Scanner & Update Hub",
-  "description": "Desktop PC driver scanner and update hub. Detects outdated hardware drivers, analyzes versions, and provides verified direct OEM and Windows update routes.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "PatchBay - Hardware Topology & Driver Diagnostic",
+  "description": "Bare-metal Windows hardware schematic, PCIe bus topology scanner, and driver .inf patch utility.",
+  "requestFramePermissions": []
 }

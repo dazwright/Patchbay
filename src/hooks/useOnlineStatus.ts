@@ -1,3 +1,8 @@
+/**
+ * @fileoverview React hook tracking browser/Electron network connectivity via
+ * `navigator.onLine` and the `online` / `offline` window events.
+ */
+
 import { useEffect, useState } from 'react';
 
 export function useOnlineStatus() {

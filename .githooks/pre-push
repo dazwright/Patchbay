@@ -22,6 +22,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 done
 
 echo "[PatchBay pre-push] Checking Electron syntax..."
+node -c electron/utils.cjs
 node -c electron/main.cjs
 node -c electron/preload.cjs
 node -c electron/sdio.cjs

@@ -1,3 +1,11 @@
+/**
+ * @fileoverview Shared TypeScript definitions for the `window.electronAPI` IPC bridge.
+ *
+ * Every property on {@link ElectronAPI} must match `electron/preload.cjs`
+ * (verified automatically by `tests/core/sdio.test.ts`).
+ */
+
+/** Pending driver update entry returned by the Windows Update Agent (WUA) COM API. */
 export interface WuaPendingDriverUpdate {
   UpdateID: string;
   Title: string;
@@ -15,6 +23,7 @@ export interface WuaPendingDriverUpdate {
   KBArticleIDs?: string[];
 }
 
+/** Compatible newer driver package resolved from Microsoft Update Catalog search results. */
 export interface CatalogDriverMatch {
   queryKey: string;
   updateId: string;
@@ -26,6 +35,7 @@ export interface CatalogDriverMatch {
   size: string;
 }
 
+/** Single candidate driver entry matched inside an SDIO DriverPack index. */
 export interface SdioDriverCandidate {
   packName: string;
   packCached: boolean;
@@ -38,9 +48,11 @@ export interface SdioDriverCandidate {
   displayName?: string;
   matchedHwid: string;
   matchTier: 'exact_hwid' | 'base_hwid' | 'compatible_id';
+  /** Version comparison against installed driver: `1` newer, `0` equal, `-1` older. */
   verCmp: number;
 }
 
+/** Deep Expert Mode device diagnostics exported by SDIO's `writedevicelist`. */
 export interface SdioExpertDeviceInfo {
   deviceStatus?: string;
   scoreHex?: string;
@@ -51,6 +63,7 @@ export interface SdioExpertDeviceInfo {
   candidates: SdioDriverCandidate[];
 }
 
+/** Installation and index readiness snapshot for local SDIO integration. */
 export interface SdioStatus {
   installed: boolean;
   sdioDir: string | null;
@@ -65,6 +78,7 @@ export interface SdioStatus {
   lastIndexSync: string | null;
 }
 
+/** Result returned by SDIO setup, index sync, auto-check, or folder selection IPC handlers. */
 export interface SdioSetupResult {
   success: boolean;
   canceledByUser?: boolean;
@@ -75,11 +89,13 @@ export interface SdioSetupResult {
   error?: string;
 }
 
+/** Streaming progress message emitted on the `sdio-progress` IPC channel. */
 export interface SdioProgressEvent {
   type: 'step' | 'log';
   message: string;
 }
 
+/** Combined payload returned by `scan-pc-drivers` (WMI + WUA + MS Catalog + SDIO). */
 export interface ElectronScanPayload {
   hostname?: string;
   os?: string;
@@ -104,6 +120,7 @@ export interface ElectronScanPayload {
   sdioUpdateCount?: number;
 }
 
+/** Streaming status update emitted on `patch-progress` during elevated installs. */
 export interface PatchProgressEvent {
   type: 'step' | 'node' | 'log';
   target?: string;
@@ -111,6 +128,7 @@ export interface PatchProgressEvent {
   message: string;
 }
 
+/** Normalized installation specification sent from renderer to `install-windows-drivers`. */
 export interface InstallTargetSpec {
   id: string;
   name: string;
@@ -120,6 +138,7 @@ export interface InstallTargetSpec {
   infPath?: string;
 }
 
+/** Per-driver outcome reported after an elevated installation pass finishes. */
 export interface DriverInstallOutcome {
   updateId: string;
   title: string;
@@ -131,6 +150,7 @@ export interface DriverInstallOutcome {
   message: string;
 }
 
+/** Aggregate result returned by `install-windows-drivers`. */
 export interface InstallDriversResult {
   success: boolean;
   canceledByUser?: boolean;
@@ -142,6 +162,7 @@ export interface InstallDriversResult {
   error?: string;
 }
 
+/** Result returned by `install-local-inf` (`pnputil.exe /add-driver ... /install`). */
 export interface InstallInfResult {
   success: boolean;
   canceledByUser?: boolean;
@@ -151,6 +172,7 @@ export interface InstallInfResult {
   error?: string;
 }
 
+/** Typed contract exposed to the renderer at `window.electronAPI`. */
 export interface ElectronAPI {
   isElectron: boolean;
   platform: string;

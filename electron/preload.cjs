@@ -1,16 +1,36 @@
+/**
+ * @fileoverview Electron preload bridge (`window.electronAPI`).
+ *
+ * Runs with `contextIsolation: true` and `nodeIntegration: false` so the React
+ * renderer has zero direct Node.js or filesystem access. Every exposed method
+ * maps 1-to-1 to an `ipcMain.handle` channel in `electron/main.cjs` and MUST
+ * stay strictly in sync with `ElectronAPI` in `src/types/electron.d.ts`
+ * (enforced by `tests/core/sdio.test.ts`).
+ */
+
 const { contextBridge, ipcRenderer } = require('electron');
+
+/**
+ * Helper to subscribe to a one-way main -> renderer IPC event channel and return
+ * an unsubscribe callback suitable for React `useEffect` cleanup.
+ */
+function subscribeChannel(channel, callback) {
+  const handler = (_event, data) => callback(data);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
 
 contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
   platform: process.platform,
+
+  // Hardware discovery & driver update installation
   scanPcDrivers: () => ipcRenderer.invoke('scan-pc-drivers'),
   installWindowsDrivers: (params) => ipcRenderer.invoke('install-windows-drivers', params),
   installLocalInf: () => ipcRenderer.invoke('install-local-inf'),
-  onPatchProgress: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('patch-progress', handler);
-    return () => ipcRenderer.removeListener('patch-progress', handler);
-  },
+  onPatchProgress: (callback) => subscribeChannel('patch-progress', callback),
+
+  // Snappy Driver Installer Origin (SDIO) DriverPack management
   getSdioStatus: () => ipcRenderer.invoke('get-sdio-status'),
   setupSdio: (opts) => ipcRenderer.invoke('setup-sdio', opts),
   syncSdioIndexes: () => ipcRenderer.invoke('sync-sdio-indexes'),
@@ -18,11 +38,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectSdioFolder: () => ipcRenderer.invoke('select-sdio-folder'),
   setSdioExpertMode: (enabled) => ipcRenderer.invoke('set-sdio-expert-mode', enabled),
   launchSdioExpert: () => ipcRenderer.invoke('launch-sdio-expert'),
-  onSdioProgress: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('sdio-progress', handler);
-    return () => ipcRenderer.removeListener('sdio-progress', handler);
-  },
+  onSdioProgress: (callback) => subscribeChannel('sdio-progress', callback),
+
+  // Safe external URLs & native Windows maintenance tools
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   openDeviceManager: () => ipcRenderer.invoke('open-device-manager'),
   openSystemProtection: () => ipcRenderer.invoke('open-system-protection'),

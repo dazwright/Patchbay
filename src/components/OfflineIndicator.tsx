@@ -1,3 +1,8 @@
+/**
+ * @fileoverview Floating toast banner displayed whenever the host loses network
+ * connectivity so the user knows catalog/WebSeed checks are operating offline.
+ */
+
 import React from 'react';
 import { WifiOff } from 'lucide-react';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';

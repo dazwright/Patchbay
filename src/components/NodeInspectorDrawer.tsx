@@ -1,4 +1,18 @@
-import React, { useState, useEffect } from 'react';
+/**
+ * @fileoverview Right-hand CAD Driver Inspector Drawer & Live Execution Console.
+ *
+ * Operates in two mutually exclusive modes controlled by `pipeline.active`:
+ *   - **Mode A (Inspector)**: Displays full Hardware ID, CVE advisories,
+ *     current vs. target version comparison, SHA-256 integrity assessment with
+ *     an explicit risk-acknowledgment gate when a checksum is unavailable or
+ *     mismatched, upstream/downstream/peer bus links, technical release notes,
+ *     and SDIO Expert Mode candidate telemetry.
+ *   - **Mode B (Live Execution Console)**: Streams real-time phase status
+ *     (Restore Point -> Download/Catalog -> SHA-256 Integrity Gate -> `pnputil.exe`
+ *     / WUA Install) and per-driver dispatch logs during UAC-elevated patching.
+ */
+
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -19,12 +33,32 @@ import {
 } from 'lucide-react';
 import { DriverItem } from '../types/driver';
 import type { SdioStatus } from '../types/electron';
+import { resolveDriverInstallTarget } from '../services/hardwareScanner';
 
 const FULL_SHA256_RE = /^[a-f0-9]{64}$/i;
 
 function isFullSha256(value?: string): boolean {
   return Boolean(value && FULL_SHA256_RE.test(value.trim()));
 }
+
+type PipelineStepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed';
+
+/** Shared status indicator badge for each phase in the Live Execution Console. */
+const PipelineStepBadge: React.FC<{ status: PipelineStepStatus }> = ({ status }) => {
+  if (status === 'running') {
+    return <Loader2 className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />;
+  }
+  if (status === 'done') {
+    return <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />;
+  }
+  if (status === 'skipped') {
+    return <span className="font-mono text-[10px] text-[#FBBF24] shrink-0">SKIPPED</span>;
+  }
+  if (status === 'failed') {
+    return <span className="font-mono text-[10px] text-[#F43F5E] shrink-0">FAILED</span>;
+  }
+  return <span className="font-mono text-[10px] text-slate-500 shrink-0">WAIT</span>;
+};
 
 interface HashIntegrityAssessment {
   state: 'verified' | 'unavailable' | 'mismatch';
@@ -34,6 +68,14 @@ interface HashIntegrityAssessment {
   actualDigest?: string;
 }
 
+/**
+ * Classifies a driver's cryptographic SHA-256 verification status.
+ *
+ * Pre-download catalog/WUA/SDIO entries do not publish a 64-char SHA-256 digest
+ * ahead of download, so they evaluate as `'unavailable'` until downloaded and
+ * verified in the elevated pipeline (where a mismatch transitions to `'mismatch'`
+ * and a verified digest transitions to `'verified'`).
+ */
 function evaluateDriverHashIntegrity(
   node: DriverItem,
   runtimeNode?: ExecutionNodeProgress
@@ -154,14 +196,17 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
   const [modalCheckboxChecked, setModalCheckboxChecked] = useState(false);
   const [sdioLaunchError, setSdioLaunchError] = useState<string | null>(null);
 
+  // Correlate the selected driver against any live/recent execution record using
+  // the same canonical `updateId` resolution used by `App.tsx`.
+  const resolvedUpdateId = resolveDriverInstallTarget(node)?.updateId;
   const runtimeNode = pipeline.nodes.find(
     (pn) =>
       pn.id === node.id ||
-      (node.wuaUpdateId && pn.wuaUpdateId === node.wuaUpdateId) ||
-      (node.catalogUpdateId && pn.wuaUpdateId === node.catalogUpdateId)
+      (resolvedUpdateId && pn.wuaUpdateId === resolvedUpdateId)
   );
   const hashIntegrity = evaluateDriverHashIntegrity(node, runtimeNode);
 
+  // Reset per-node risk acknowledgment whenever the user switches nodes or hash state changes.
   useEffect(() => {
     setRiskAcknowledged(false);
     setShowRiskModal(false);
@@ -169,8 +214,23 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
     setSdioLaunchError(null);
   }, [node.id, node.sha256, node.hashStatus, hashIntegrity.state]);
 
+  // Compute upstream/downstream/peer relationships once per selected node.
+  const busRelations = useMemo(() => {
+    const parentDriver = node.parentId
+      ? allDrivers.find((d) => d.id === node.parentId)
+      : undefined;
+    const childDrivers = allDrivers.filter((d) => d.parentId === node.id);
+    const peerItems = (node.peerLinks || [])
+      .map((l) => ({
+        label: l.label,
+        driver: allDrivers.find((d) => d.id === l.targetId),
+      }))
+      .filter((item): item is { label: string; driver: DriverItem } => !!item.driver);
+    return { parentDriver, childDrivers, peerItems };
+  }, [node, allDrivers]);
+
   const handleCopyHwId = () => {
-    navigator.clipboard.writeText(node.hardwareId);
+    navigator.clipboard?.writeText(node.hardwareId).catch(() => {});
     setCopiedHwId(true);
     setTimeout(() => setCopiedHwId(false), 1800);
   };
@@ -247,21 +307,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   Checkpoint-Computer -RestorePointType MODIFY_SETTINGS
                 </div>
               </div>
-              {pipeline.step1Restore === 'running' && (
-                <Loader2 className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />
-              )}
-              {pipeline.step1Restore === 'done' && (
-                <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
-              )}
-              {pipeline.step1Restore === 'skipped' && (
-                <span className="font-mono text-[10px] text-[#FBBF24] shrink-0">SKIPPED</span>
-              )}
-              {pipeline.step1Restore === 'failed' && (
-                <span className="font-mono text-[10px] text-[#F43F5E] shrink-0">FAILED</span>
-              )}
-              {pipeline.step1Restore === 'pending' && (
-                <span className="font-mono text-[10px] text-slate-500 shrink-0">WAIT</span>
-              )}
+              <PipelineStepBadge status={pipeline.step1Restore} />
             </div>
 
             {/* Step 2: Package Resolution & Download */}
@@ -274,18 +320,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   WUA · Microsoft Update Catalog (.cab) · SDIO DriverPack
                 </div>
               </div>
-              {pipeline.step2Catalog === 'running' && (
-                <Loader2 className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />
-              )}
-              {pipeline.step2Catalog === 'done' && (
-                <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
-              )}
-              {pipeline.step2Catalog === 'failed' && (
-                <span className="font-mono text-[10px] text-[#F43F5E] shrink-0">FAILED</span>
-              )}
-              {pipeline.step2Catalog === 'pending' && (
-                <span className="font-mono text-[10px] text-slate-500 shrink-0">WAIT</span>
-              )}
+              <PipelineStepBadge status={pipeline.step2Catalog} />
             </div>
 
             {/* Step 3: Cryptographic SHA-256 Integrity Gate */}
@@ -298,21 +333,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   Get-FileHash -Algorithm SHA256 · Authenticode Signature Gate
                 </div>
               </div>
-              {pipeline.stepSha256 === 'running' && (
-                <Loader2 className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />
-              )}
-              {pipeline.stepSha256 === 'done' && (
-                <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
-              )}
-              {pipeline.stepSha256 === 'skipped' && (
-                <span className="font-mono text-[10px] text-[#FBBF24] shrink-0">SKIPPED</span>
-              )}
-              {pipeline.stepSha256 === 'failed' && (
-                <span className="font-mono text-[10px] text-[#F43F5E] shrink-0">FAILED</span>
-              )}
-              {pipeline.stepSha256 === 'pending' && (
-                <span className="font-mono text-[10px] text-slate-500 shrink-0">WAIT</span>
-              )}
+              <PipelineStepBadge status={pipeline.stepSha256} />
             </div>
 
             {/* Step 4: Elevated Installation via pnputil.exe / WUA */}
@@ -326,18 +347,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                     pnputil.exe /add-driver /install &amp; CreateUpdateInstaller()
                   </div>
                 </div>
-                {pipeline.step3Pnputil === 'running' && (
-                  <Loader2 className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />
-                )}
-                {pipeline.step3Pnputil === 'done' && (
-                  <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
-                )}
-                {pipeline.step3Pnputil === 'failed' && (
-                  <span className="font-mono text-[10px] text-[#F43F5E] shrink-0">FAILED</span>
-                )}
-                {pipeline.step3Pnputil === 'pending' && (
-                  <span className="font-mono text-[10px] text-slate-500 shrink-0">WAIT</span>
-                )}
+                <PipelineStepBadge status={pipeline.step3Pnputil} />
               </div>
 
               {/* Live Per-Driver Status */}
@@ -468,6 +478,9 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
     setModalCheckboxChecked(false);
     onPatchSingle(node.id);
   };
+
+  const { parentDriver, childDrivers, peerItems } = busRelations;
+  const hasBusRelations = Boolean(parentDriver || childDrivers.length > 0 || peerItems.length > 0);
 
   return (
     <aside className="w-full lg:w-[35%] lg:min-w-[380px] lg:max-w-[520px] shrink-0 bg-[#0B1624] border-t lg:border-t-0 lg:border-l border-sky-500/25 flex flex-col h-full overflow-hidden">
@@ -689,65 +702,48 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
         )}
 
         {/* Hardware Bus & Inter-Driver Links */}
-        {(() => {
-          const parentDriver = node.parentId
-            ? allDrivers.find((d) => d.id === node.parentId)
-            : undefined;
-          const childDrivers = allDrivers.filter((d) => d.parentId === node.id);
-          const peerItems = (node.peerLinks || [])
-            .map((l) => ({
-              label: l.label,
-              driver: allDrivers.find((d) => d.id === l.targetId),
-            }))
-            .filter((item): item is { label: string; driver: DriverItem } => !!item.driver);
-
-          if (!parentDriver && childDrivers.length === 0 && peerItems.length === 0) {
-            return null;
-          }
-
-          return (
-            <div className="space-y-2">
-              <div className="font-mono text-[10px] font-semibold tracking-wider text-slate-400 uppercase flex items-center gap-1.5">
-                <Link2 className="w-3.5 h-3.5 text-[#38BDF8]" />
-                <span>BUS &amp; DRIVER LINKS</span>
-              </div>
-              <div className="bg-[#070D14] border border-sky-500/20 rounded-lg p-3 space-y-1.5 font-mono text-[11px]">
-                {parentDriver && (
-                  <button
-                    type="button"
-                    onClick={() => onSelectDriver(parentDriver.id)}
-                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#0A131F] hover:border-[#38BDF8]/60 border border-sky-500/15 text-left transition-colors cursor-pointer"
-                  >
-                    <span className="text-slate-400 shrink-0">UPSTREAM:</span>
-                    <span className="text-slate-200 truncate">{parentDriver.name}</span>
-                  </button>
-                )}
-                {childDrivers.map((child) => (
-                  <button
-                    key={child.id}
-                    type="button"
-                    onClick={() => onSelectDriver(child.id)}
-                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#0A131F] hover:border-[#38BDF8]/60 border border-sky-500/15 text-left transition-colors cursor-pointer"
-                  >
-                    <span className="text-[#38BDF8] shrink-0">FEEDS:</span>
-                    <span className="text-slate-200 truncate">{child.name}</span>
-                  </button>
-                ))}
-                {peerItems.map((peer) => (
-                  <button
-                    key={`${peer.driver.id}-${peer.label}`}
-                    type="button"
-                    onClick={() => onSelectDriver(peer.driver.id)}
-                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#0A131F] hover:border-[#34D399]/60 border border-emerald-500/20 text-left transition-colors cursor-pointer"
-                  >
-                    <span className="text-[#34D399] shrink-0">{peer.label}:</span>
-                    <span className="text-slate-200 truncate">{peer.driver.name}</span>
-                  </button>
-                ))}
-              </div>
+        {hasBusRelations && (
+          <div className="space-y-2">
+            <div className="font-mono text-[10px] font-semibold tracking-wider text-slate-400 uppercase flex items-center gap-1.5">
+              <Link2 className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span>BUS &amp; DRIVER LINKS</span>
             </div>
-          );
-        })()}
+            <div className="bg-[#070D14] border border-sky-500/20 rounded-lg p-3 space-y-1.5 font-mono text-[11px]">
+              {parentDriver && (
+                <button
+                  type="button"
+                  onClick={() => onSelectDriver(parentDriver.id)}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#0A131F] hover:border-[#38BDF8]/60 border border-sky-500/15 text-left transition-colors cursor-pointer"
+                >
+                  <span className="text-slate-400 shrink-0">UPSTREAM:</span>
+                  <span className="text-slate-200 truncate">{parentDriver.name}</span>
+                </button>
+              )}
+              {childDrivers.map((child) => (
+                <button
+                  key={child.id}
+                  type="button"
+                  onClick={() => onSelectDriver(child.id)}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#0A131F] hover:border-[#38BDF8]/60 border border-sky-500/15 text-left transition-colors cursor-pointer"
+                >
+                  <span className="text-[#38BDF8] shrink-0">FEEDS:</span>
+                  <span className="text-slate-200 truncate">{child.name}</span>
+                </button>
+              ))}
+              {peerItems.map((peer) => (
+                <button
+                  key={`${peer.driver.id}-${peer.label}`}
+                  type="button"
+                  onClick={() => onSelectDriver(peer.driver.id)}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#0A131F] hover:border-[#34D399]/60 border border-emerald-500/20 text-left transition-colors cursor-pointer"
+                >
+                  <span className="text-[#34D399] shrink-0">{peer.label}:</span>
+                  <span className="text-slate-200 truncate">{peer.driver.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Concise Technical Changelog / Stability Summary */}
         <div className="space-y-2">
@@ -816,7 +812,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                     className="px-2.5 py-1.5 rounded bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] font-mono text-[10px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <PackageCheck className="w-3.5 h-3.5" />
-                    <span>{sdioStatus?.installed ? 'SYNC SDIO INDEXES' : 'SETUP SDIO &amp; INDEXES'}</span>
+                    <span>{sdioStatus?.installed ? 'SYNC SDIO INDEXES' : 'SETUP SDIO & INDEXES'}</span>
                   </button>
                 </div>
               )}

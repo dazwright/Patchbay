@@ -1,3 +1,12 @@
+/**
+ * @fileoverview Optional loopback bridge client for web-preview mode.
+ *
+ * When PatchBay is opened in a normal web browser (rather than the native
+ * Electron desktop app), this module can communicate with a user-installed
+ * local PowerShell HTTP listener on `127.0.0.1:47821` to fetch real
+ * `Win32_PnPSignedDriver` inventory without manual JSON copy/paste.
+ */
+
 import { DriverItem, SystemSpecs } from '../types/driver';
 import { parsePowerShellDriverExport } from './hardwareScanner';
 
@@ -16,17 +25,17 @@ export interface LiveScanResult {
 }
 
 /**
- * Checks whether the PulseDriver Local Windows Bridge Agent is running on the PC.
+ * Probes `127.0.0.1:47821/health` with a short timeout to detect whether the
+ * optional PatchBay Local Windows Bridge Agent is active.
  */
 export async function checkLocalAgent(): Promise<AgentHealth> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1200);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1200);
     const res = await fetch(`${LOCAL_AGENT_URL}/health`, {
       method: 'GET',
       signal: controller.signal,
     });
-    clearTimeout(timeout);
     if (!res.ok) return { connected: false };
     const data = await res.json();
     return {
@@ -37,11 +46,14 @@ export async function checkLocalAgent(): Promise<AgentHealth> {
     };
   } catch {
     return { connected: false };
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 /**
- * Queries the local Windows Bridge Agent for live Win32_PnPSignedDriver and hardware specs.
+ * Fetches live `Win32_PnPSignedDriver` records and host specifications from
+ * the local Windows Bridge Agent.
  */
 export async function runLiveAgentScan(): Promise<LiveScanResult> {
   const res = await fetch(`${LOCAL_AGENT_URL}/scan`, { method: 'GET' });
@@ -49,7 +61,7 @@ export async function runLiveAgentScan(): Promise<LiveScanResult> {
     throw new Error('Local Windows agent failed to execute scan.');
   }
   const data = await res.json();
-  const parsedDrivers = parsePowerShellDriverExport(JSON.stringify(data.drivers || []));
+  const parsedDrivers = parsePowerShellDriverExport(Array.isArray(data.drivers) ? data.drivers : []);
 
   const specs: Partial<SystemSpecs> = {
     osName: data.os || 'Windows 11 Pro 64-bit',
@@ -69,34 +81,31 @@ export async function runLiveAgentScan(): Promise<LiveScanResult> {
     importedCustomFile: `Live Windows Agent (${data.hostname || 'Local PC'})`,
   };
 
-  return {
-    specs,
-    drivers: parsedDrivers,
-  };
+  return { specs, drivers: parsedDrivers };
 }
 
 /**
- * Generates a self-contained Windows 10/11 installer (.bat) that installs PulseDriver
- * into %LOCALAPPDATA%\PulseDriver, registers a Start Menu & Desktop shortcut that opens
- * the app in native standalone window mode, and starts the local WMI Hardware Bridge.
+ * Generates and downloads a self-contained Windows `.bat` bootstrapper that
+ * installs the local PowerShell WMI bridge into `%LOCALAPPDATA%\PatchBay`,
+ * creates Desktop/Start Menu shortcuts, and opens the web UI in standalone mode.
  */
 export function downloadWindowsInstaller(appUrl: string) {
   const cleanUrl = appUrl.replace(/\/+$/, '');
 
   const batScript = `@echo off
 setlocal enabledelayedexpansion
-title PulseDriver Windows Installer
+title PatchBay Windows Bridge Installer
 color 0B
 
 echo ============================================================================
-echo   PulseDriver - Windows Desktop Installer
+echo   PatchBay - Local Windows WMI Bridge Installer
 echo ============================================================================
 echo.
 echo Target App URL : ${cleanUrl}
-echo Install Folder : %LOCALAPPDATA%\\PulseDriver
+echo Install Folder : %LOCALAPPDATA%\\PatchBay
 echo.
 
-set "INSTALL_DIR=%LOCALAPPDATA%\\PulseDriver"
+set "INSTALL_DIR=%LOCALAPPDATA%\\PatchBay"
 if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 
 echo [1/4] Installing Local Windows Hardware Bridge (PowerShell WMI Agent)...
@@ -133,7 +142,7 @@ echo     $mem = [math]::Round^($cs.TotalPhysicalMemory / 1GB, 0^)
 echo     $gpu = ^(Get-CimInstance Win32_VideoController ^| Select-Object -First 1^).Name
 echo     $board = Get-CimInstance Win32_BaseBoard
 echo     $bios = Get-CimInstance Win32_BIOS
-echo     $drivers = Get-CimInstance Win32_PnPSignedDriver ^| Where-Object { $_.DeviceName -ne $null -and $_.DriverVersion -ne $null } ^| Select-Object DeviceName, DriverVersion, DriverDate, Manufacturer, HardWareID, DeviceClass, LocationInfo
+echo     $drivers = @(Get-CimInstance Win32_PnPSignedDriver ^| Where-Object { $_.DeviceName -ne $null -and $_.DriverVersion -ne $null } ^| Select-Object DeviceName, DriverVersion, DriverDate, Manufacturer, HardWareID, DeviceClass, LocationInfo, InfName)
 echo     $payload = @{
 echo       hostname = $env:COMPUTERNAME
 echo       os = $os
@@ -157,14 +166,14 @@ echo   $res.ContentLength64 = $bytes.Length
 echo   $res.OutputStream.Write^($bytes, 0, $bytes.Length^)
 echo   $res.Close^(^)
 echo }
-) > "%INSTALL_DIR%\\PulseDriver-Agent.ps1"
+) > "%INSTALL_DIR%\\PatchBay-Agent.ps1"
 
 echo [2/4] Creating Silent Desktop Launcher...
 (
 echo Set WshShell = CreateObject^("WScript.Shell"^)
 echo Set fso = CreateObject^("Scripting.FileSystemObject"^)
-echo installDir = WshShell.ExpandEnvironmentStrings^("%LOCALAPPDATA%\\PulseDriver"^)
-echo WshShell.Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File """ ^& installDir ^& "\\PulseDriver-Agent.ps1""", 0, False
+echo installDir = WshShell.ExpandEnvironmentStrings^("%LOCALAPPDATA%\\PatchBay"^)
+echo WshShell.Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File """ ^& installDir ^& "\\PatchBay-Agent.ps1""", 0, False
 echo WScript.Sleep 600
 echo edgePaths = Array^( _
 echo   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", _
@@ -183,48 +192,48 @@ echo Next
 echo If Not launched Then
 echo   WshShell.Run "${cleanUrl}", 1, False
 echo End If
-) > "%INSTALL_DIR%\\Launch-PulseDriver.vbs"
+) > "%INSTALL_DIR%\\Launch-PatchBay.vbs"
 
 echo [3/4] Creating Uninstaller...
 (
 echo @echo off
-echo taskkill /F /FI "WINDOWTITLE eq PulseDriver*" 2^>nul
-echo powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"CommandLine like '%%PulseDriver-Agent.ps1%%'\" | Invoke-CimMethod -MethodName Terminate" 2^>nul
-echo del /Q "%%USERPROFILE%%\\Desktop\\PulseDriver.lnk" 2^>nul
-echo del /Q "%%APPDATA%%\\Microsoft\\Windows\\Start Menu\\Programs\\PulseDriver.lnk" 2^>nul
-echo rmdir /S /Q "%%LOCALAPPDATA%%\\PulseDriver"
-echo echo PulseDriver uninstalled cleanly.
+echo taskkill /F /FI "WINDOWTITLE eq PatchBay*" 2^>nul
+echo powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"CommandLine like '%%PatchBay-Agent.ps1%%'\" | Invoke-CimMethod -MethodName Terminate" 2^>nul
+echo del /Q "%%USERPROFILE%%\\Desktop\\PatchBay.lnk" 2^>nul
+echo del /Q "%%APPDATA%%\\Microsoft\\Windows\\Start Menu\\Programs\\PatchBay.lnk" 2^>nul
+echo rmdir /S /Q "%%LOCALAPPDATA%%\\PatchBay"
+echo echo PatchBay bridge uninstalled cleanly.
 echo pause
-) > "%INSTALL_DIR%\\Uninstall-PulseDriver.bat"
+) > "%INSTALL_DIR%\\Uninstall-PatchBay.bat"
 
 echo [4/4] Creating Desktop and Start Menu Shortcuts...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ws = New-Object -ComObject WScript.Shell; " ^
-  "$s1 = $ws.CreateShortcut('%USERPROFILE%\\Desktop\\PulseDriver.lnk'); " ^
+  "$s1 = $ws.CreateShortcut('%USERPROFILE%\\Desktop\\PatchBay.lnk'); " ^
   "$s1.TargetPath = 'wscript.exe'; " ^
-  "$s1.Arguments = '\"%INSTALL_DIR%\\Launch-PulseDriver.vbs\"'; " ^
+  "$s1.Arguments = '\"%INSTALL_DIR%\\Launch-PatchBay.vbs\"'; " ^
   "$s1.WorkingDirectory = '%INSTALL_DIR%'; " ^
-  "$s1.Description = 'PulseDriver PC Driver Scanner'; " ^
+  "$s1.Description = 'PatchBay PC Driver Scanner'; " ^
   "$s1.IconLocation = '%SystemRoot%\\System32\\SHELL32.dll,21'; " ^
   "$s1.Save(); " ^
-  "$s2 = $ws.CreateShortcut('%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\PulseDriver.lnk'); " ^
+  "$s2 = $ws.CreateShortcut('%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\PatchBay.lnk'); " ^
   "$s2.TargetPath = 'wscript.exe'; " ^
-  "$s2.Arguments = '\"%INSTALL_DIR%\\Launch-PulseDriver.vbs\"'; " ^
+  "$s2.Arguments = '\"%INSTALL_DIR%\\Launch-PatchBay.vbs\"'; " ^
   "$s2.WorkingDirectory = '%INSTALL_DIR%'; " ^
-  "$s2.Description = 'PulseDriver PC Driver Scanner'; " ^
+  "$s2.Description = 'PatchBay PC Driver Scanner'; " ^
   "$s2.IconLocation = '%SystemRoot%\\System32\\SHELL32.dll,21'; " ^
   "$s2.Save()"
 
 echo.
 echo ============================================================================
 echo   Installation Complete!
-echo   - Desktop shortcut created: PulseDriver
-echo   - Start Menu shortcut created: PulseDriver
+echo   - Desktop shortcut created: PatchBay
+echo   - Start Menu shortcut created: PatchBay
 echo   - Local WMI Hardware Bridge ready on 127.0.0.1:47821
 echo ============================================================================
 echo.
-echo Launching PulseDriver now...
-start "" wscript.exe "%INSTALL_DIR%\\Launch-PulseDriver.vbs"
+echo Launching PatchBay now...
+start "" wscript.exe "%INSTALL_DIR%\\Launch-PatchBay.vbs"
 timeout /t 3 >nul
 `;
 
@@ -232,7 +241,7 @@ timeout /t 3 >nul
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'Install-PulseDriver-Windows.bat';
+  a.download = 'Install-PatchBay-Windows.bat';
   a.click();
   URL.revokeObjectURL(url);
 }

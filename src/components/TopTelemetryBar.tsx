@@ -1,3 +1,9 @@
+/**
+ * @fileoverview Top telemetry header bar displaying PatchBay branding, live host
+ * OS/bus status, SDIO index badge, Expert Mode toggle, manual Re-Scan button,
+ * and the primary batch-patch action button.
+ */
+
 import React from 'react';
 import { RotateCw, ArrowRight, SlidersHorizontal, PackageCheck } from 'lucide-react';
 import { PatchBayLogo } from './PatchBayLogo';
@@ -37,7 +43,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
 
   return (
     <header className="h-14 shrink-0 px-4 lg:px-5 bg-[#0A131F] border-b border-sky-500/25 flex items-center justify-between gap-3 select-none">
-      {/* Left: PatchBay SVG icon and title */}
+      {/* Left: PatchBay emblem, title, and native Electron badge */}
       <div className="flex items-center gap-3 shrink-0">
         <PatchBayLogo className="w-8 h-8 shrink-0" />
         <div className="flex items-center gap-2.5">
@@ -52,7 +58,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         </div>
       </div>
 
-      {/* Center: Real-time host readout */}
+      {/* Center: Real-time host telemetry strip */}
       <div className="hidden xl:flex items-center gap-2.5 font-mono text-[11px] tabular-nums text-slate-300 bg-[#070D14] border border-sky-500/20 px-3.5 py-1.5 rounded">
         <span className="text-slate-400">HOST:</span>
         <span className="text-slate-100 font-medium truncate max-w-[180px]">{specs.osBuild}</span>
@@ -81,7 +87,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         </span>
       </div>
 
-      {/* Right: SDIO Packages, Expert Mode toggle, Re-Scan, and Primary Patch CTA */}
+      {/* Right: SDIO configuration, Expert Mode toggle, Re-Scan, and Batch Patch CTA */}
       <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"

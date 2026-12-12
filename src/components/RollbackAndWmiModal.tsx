@@ -1,3 +1,8 @@
+/**
+ * @fileoverview Multi-tab utility modal for SDIO DriverPack management,
+ * DriverStore rollback / restore commands, and manual WMI JSON import.
+ */
+
 import React, { useState, useEffect } from 'react';
 import {
   X,
@@ -51,19 +56,20 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
     setSdioStatus(initialSdioStatus);
   }, [initialSdioStatus]);
 
+  // Refresh live SDIO index/pack counters whenever the user views the modal.
   useEffect(() => {
     if (!isElectron || !window.electronAPI?.getSdioStatus) return;
     window.electronAPI.getSdioStatus().then(setSdioStatus).catch(() => {});
   }, [isElectron, tab]);
 
+  // Subscribe to streaming SDIO bootstrap/index-sync progress logs.
   useEffect(() => {
     if (!isElectron || !window.electronAPI?.onSdioProgress) return;
-    const unsub = window.electronAPI.onSdioProgress((evt: SdioProgressEvent) => {
+    return window.electronAPI.onSdioProgress((evt: SdioProgressEvent) => {
       if (evt.message) {
         setSdioLogs((prev) => [...prev.slice(-120), evt.message]);
       }
     });
-    return unsub;
   }, [isElectron]);
 
   const rollbackCmd = `pnputil /enum-drivers | Select-String -Pattern "${node.infFile}" -Context 2,4`;
@@ -71,7 +77,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
   const wmiDumpCmd = `Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceName -ne $null } | Select-Object DeviceName, DriverVersion, DriverDate, Manufacturer, HardWareID, DeviceClass, InfName | ConvertTo-Json -Depth 2 | Set-Clipboard`;
 
   const copyText = (key: string, text: string) => {
-    navigator.clipboard.writeText(text);
+    navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedCmd(key);
     setTimeout(() => setCopiedCmd(null), 1800);
   };
@@ -161,7 +167,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
         className="w-full max-w-2xl bg-[#0A131F] border border-sky-500/35 rounded-lg shadow-2xl overflow-hidden text-slate-100"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
+        {/* Tabbed Header */}
         <div className="px-5 py-3.5 bg-[#070D14] border-b border-sky-500/25 flex items-center justify-between gap-4">
           <div className="flex items-center gap-4 overflow-x-auto">
             <button
@@ -205,7 +211,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
           </button>
         </div>
 
-        {/* Body */}
+        {/* Active Tab Body */}
         <div className="p-5 space-y-4 max-h-[78vh] overflow-y-auto">
           {tab === 'sdio' ? (
             <>
@@ -430,6 +436,12 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                   href={node.downloadUrl}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(e) => {
+                    if (window.electronAPI?.isElectron) {
+                      e.preventDefault();
+                      window.electronAPI.openExternal(node.downloadUrl);
+                    }
+                  }}
                   className="px-3 py-1.5 rounded font-mono text-[11px] font-semibold bg-[#38BDF8] text-[#070D14] inline-flex items-center gap-1.5"
                 >
                   <span>OEM DOWNLOAD</span>

@@ -1,80 +1,111 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, net } = require('electron');
+/**
+ * @fileoverview PatchBay Electron main process.
+ *
+ * Responsibilities:
+ *   1. Window lifecycle & secure renderer sandboxing (`contextIsolation: true`,
+ *      `nodeIntegration: false`, controlled `setWindowOpenHandler`).
+ *   2. Live Windows hardware discovery (`scan-pc-drivers`):
+ *        - PowerShell WMI (`Win32_PnPSignedDriver`, `Win32_BaseBoard`, etc.)
+ *        - Windows Update Agent COM API (`Microsoft.Update.Session`)
+ *        - Parallel live Microsoft Update Catalog lookup + SDIO Expert index scan
+ *   3. Multi-engine UAC-elevated driver installation (`install-windows-drivers`):
+ *        - Optional System Restore checkpoint (`Checkpoint-Computer`)
+ *        - Phase A: Native Windows Update Agent download & install
+ *        - Phase B: Microsoft Update Catalog `.cab` download -> MSCF/SHA-1/SHA-256
+ *                   + Authenticode gate -> `expand.exe` -> `pnputil.exe`
+ *        - Phase C: SDIO HTTPS WebSeed `.7z` extraction -> directory SHA-256
+ *                   manifest + Authenticode gate -> `pnputil.exe`
+ *        - Phase D: Elevated SDIO fallback if HTTPS WebSeed is unavailable
+ *   4. Local `.inf` installation (`install-local-inf`) with pre/post-UAC SHA-256 check.
+ *   5. Safe Windows utility launchers (`devmgmt.msc`, System Protection, `winget`).
+ */
+
+const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { execFile, spawn } = require('child_process');
-const crypto = require('crypto');
 const sdio = require('./sdio.cjs');
+const {
+  BROWSER_UA,
+  resilientFetch,
+  computeFileHash,
+  computeDirectoryManifestSha256,
+  verifyCabMagicHeader,
+  parseVersionTuple,
+  compareVersions,
+  extractCatalogQueryKey,
+  parseDriverDateMs,
+} = require('./utils.cjs');
 
-async function resilientFetch(url, options = {}) {
-  const candidates = [];
-  if (net && typeof net.fetch === 'function') {
-    candidates.push(net.fetch.bind(net));
+let mainWindow = null;
+
+// ---------------------------------------------------------------------------
+// Renderer Communication & Elevated PowerShell Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Safely forwards an IPC event from the main process to the active BrowserWindow.
+ *
+ * @param {'patch-progress' | 'sdio-progress'} channel
+ * @param {object} payload
+ */
+function emitRendererEvent(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
   }
-  if (typeof globalThis.fetch === 'function') {
-    candidates.push(globalThis.fetch);
-  }
-  let lastErr = null;
-  for (const fn of candidates) {
-    try {
-      return await fn(url, options);
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  const causeMsg = lastErr?.cause?.code || lastErr?.cause?.message;
-  throw new Error(causeMsg ? `${lastErr?.message || 'fetch failed'} (${causeMsg})` : (lastErr?.message || 'fetch failed'));
 }
 
-function computeFileHash(filePath, algorithm = 'sha256') {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash(algorithm);
-    const stream = fs.createReadStream(filePath);
-    stream.on('data', (chunk) => hash.update(chunk));
-    stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
-    stream.on('error', reject);
+/**
+ * Executes a PowerShell `.ps1` file with Windows Administrator (UAC) elevation
+ * via `Start-Process -Verb RunAs -Wait` so the main Electron process itself can
+ * remain unprivileged during normal scanning and browsing.
+ *
+ * @param {string} scriptPath - Absolute path to the temporary `.ps1` script.
+ * @returns {Promise<{ error: Error | null, stderr: string, canceled: boolean }>}
+ */
+function runElevatedPowerShellScript(scriptPath) {
+  return new Promise((resolve) => {
+    const escapedPath = scriptPath.replace(/'/g, "''");
+    const launcherCmd = `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${escapedPath}') -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode`;
+
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', launcherCmd],
+      { windowsHide: true },
+      (error, _stdout, stderr) => {
+        const errText = (stderr || error?.message || '').trim();
+        const canceled = /canceled by the user|cancelled by the user|1223/i.test(errText);
+        resolve({ error, stderr: errText, canceled });
+      }
+    );
   });
 }
 
-function verifyCabMagicHeader(filePath) {
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const buf = Buffer.alloc(4);
-    const bytesRead = fs.readSync(fd, buf, 0, 4, 0);
-    return bytesRead === 4 && buf.toString('ascii') === 'MSCF';
-  } finally {
-    fs.closeSync(fd);
-  }
+/**
+ * Validates that an archive-internal `.inf` path provided over IPC cannot escape
+ * the extraction directory or inject CLI flags into `SDIO -7z`.
+ *
+ * @param {unknown} rawInfPath
+ * @returns {string | null} Normalized Windows relative path, or `null` if unsafe.
+ */
+function sanitizeArchiveInfPath(rawInfPath) {
+  if (typeof rawInfPath !== 'string') return null;
+  const trimmed = rawInfPath.trim().replace(/\//g, '\\').replace(/^\.\\/, '');
+  if (!trimmed || trimmed.length > 260) return null;
+  if (trimmed.startsWith('-') || trimmed.startsWith('\\') || /^[a-zA-Z]:/.test(trimmed)) return null;
+  if (/[\x00-\x1f<>:"|?*]/.test(trimmed)) return null;
+  const segments = trimmed.split('\\');
+  if (segments.some((s) => s === '..' || s === '.')) return null;
+  if (!/\.inf$/i.test(trimmed)) return null;
+  return trimmed;
 }
 
-async function computeDirectoryManifestSha256(dirPath) {
-  const files = [];
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) files.push(full);
-    }
-  };
-  walk(dirPath);
-  const rootLen = dirPath.endsWith(path.sep) ? dirPath.length : dirPath.length + 1;
-  const entries = files.map((f) => ({
-    full: f,
-    rel: f.slice(rootLen).replace(/\//g, '\\').toLowerCase(),
-  }));
-  entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
-  const manifestLines = [];
-  for (const entry of entries) {
-    const h = await computeFileHash(entry.full, 'sha256');
-    manifestLines.push(`${entry.rel}:${h}`);
-  }
-  const digest = crypto.createHash('sha256').update(manifestLines.join('\n')).digest('hex').toLowerCase();
-  return { sha256: digest, fileCount: entries.length };
-}
-
-let mainWindow = null;
+// ---------------------------------------------------------------------------
+// Application Window Lifecycle
+// ---------------------------------------------------------------------------
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -94,6 +125,7 @@ function createWindow() {
     },
   });
 
+  // Route external links to the user's default OS browser instead of spawning popups.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       shell.openExternal(url);
@@ -101,6 +133,7 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  // Render an actionable error screen if the local renderer bundle fails to load.
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
     const safeDesc = String(errorDescription || 'Unknown GUI load error').replace(/[<>&]/g, '');
     const safeUrl = String(validatedURL || '').replace(/[<>&]/g, '');
@@ -140,66 +173,45 @@ app.on('window-all-closed', () => {
   }
 });
 
-// ---- Hardware ID & Version Helpers for Microsoft Update Catalog ----
+// ---------------------------------------------------------------------------
+// Live Microsoft Update Catalog Query Engine
+// ---------------------------------------------------------------------------
 
-const GENERIC_SKIP_RE = /motherboard resources|system timer|system cmos|high precision event|direct memory access|numeric data processor|programmable interrupt|composite bus|umbus|ndis virtual|wan miniport|remote desktop|hyper-v|generic monitor|generic volume|\bvolume\b|print queue|softwaredevice|hid-compliant|generic usb hub|usb root hub|pci-to-pci bridge|pci standard/i;
+/** Generic/virtual Windows pseudo-devices excluded from Catalog HTTP queries to prevent noise. */
+const GENERIC_SKIP_RE =
+  /motherboard resources|system timer|system cmos|high precision event|direct memory access|numeric data processor|programmable interrupt|composite bus|umbus|ndis virtual|wan miniport|remote desktop|hyper-v|generic monitor|generic volume|\bvolume\b|print queue|softwaredevice|hid-compliant|generic usb hub|usb root hub|pci-to-pci bridge|pci standard/i;
 
-function extractCatalogQueryKey(hwId) {
-  if (!hwId || typeof hwId !== 'string') return null;
-  const upper = hwId.toUpperCase().trim();
-  const pci = /^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/.exec(upper);
-  if (pci) return pci[1];
-  const hda = /^(HDAUDIO\\FUNC_01&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/.exec(upper);
-  if (hda) return hda[1];
-  const usb = /^(USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})/.exec(upper);
-  if (usb) return usb[1];
-  const bth = /^(BTH(?:HF|LE|MODEM|MS)?\\[A-Z0-9_&-]+)/.exec(upper);
-  if (bth) return bth[1].split('&REV_')[0];
-  return null;
-}
+/** Vendor alignment table preventing cross-OEM false positives on shared PCI controller IDs. */
+const VENDOR_TITLE_TOKENS = [
+  ['nvidia', ['nvidia']],
+  ['amd', ['amd', 'advanced micro']],
+  ['advanced micro', ['amd', 'advanced micro']],
+  ['intel', ['intel']],
+  ['realtek', ['realtek']],
+  ['qualcomm', ['qualcomm', 'atheros']],
+  ['mediatek', ['mediatek']],
+  ['broadcom', ['broadcom']],
+  ['asmedia', ['asmedia']],
+  ['samsung', ['samsung']],
+  ['logitech', ['logitech']],
+  ['synaptics', ['synaptics']],
+  ['elan', ['elan']],
+];
 
-function parseVersionTuple(v) {
-  if (!v || typeof v !== 'string') return null;
-  const clean = v.trim();
-  if (!/^\d+(?:\.\d+){2,3}$/.test(clean)) return null;
-  return clean.split('.').map((n) => parseInt(n, 10));
-}
-
-function compareDottedVersions(a, b) {
-  const va = parseVersionTuple(a);
-  const vb = parseVersionTuple(b);
-  if (!va || !vb) return 0;
-  for (let i = 0; i < 4; i++) {
-    const na = va[i] || 0;
-    const nb = vb[i] || 0;
-    if (na > nb) return 1;
-    if (na < nb) return -1;
-  }
-  return 0;
-}
-
-function parseDriverDateMs(rawDate) {
-  if (!rawDate) return NaN;
-  const str = String(rawDate).trim();
-  const msMatch = /\/Date\((\d+)\)\//.exec(str);
-  if (msMatch) return Number(msMatch[1]);
-  if (/^\d{8}/.test(str)) {
-    return Date.parse(`${str.slice(0, 4)}-${str.slice(4, 6)}-${str.slice(6, 8)}`);
-  }
-  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(str);
-  if (us) {
-    return Date.UTC(Number(us[3]), Number(us[1]) - 1, Number(us[2]));
-  }
-  return Date.parse(str);
-}
-
+/**
+ * Evaluates whether a Microsoft Update Catalog search row is strictly compatible
+ * with and newer than a locally installed Windows driver.
+ *
+ * Enforces: driver classification, x64 architecture, host Windows 10/11 build
+ * branch compatibility, OEM vendor alignment, strict numeric version bump, and
+ * a minimum 7-day release date lead to prevent duplicate/republished churn.
+ */
 function isCatalogRowCompatible(row, driver, osBuildNumber) {
   if (!row.classification || !/^Drivers\b/i.test(row.classification)) return false;
 
   const combinedMeta = `${row.title} ${row.products}`.toLowerCase();
   if (combinedMeta.includes('arm64')) return false;
   if (/\bx86\b/.test(combinedMeta) && !/\bx64\b|amd64/.test(combinedMeta)) {
-    // Many universal catalog entries don't tag arch; only reject if explicitly labeled x86-only
     if (/\bfor x86\b|\(x86\)/.test(combinedMeta)) return false;
   }
 
@@ -212,7 +224,7 @@ function isCatalogRowCompatible(row, driver, osBuildNumber) {
   if (!isWin11Host && !hasWin10) return false;
 
   if (isWin11Host && hasWin11) {
-    // Guard against future Windows 11 release branches (e.g., 25H2 driver on 23H2 host)
+    // Prevent matching future Windows 11 release branches (e.g., 25H2 driver on 23H2 host).
     if (prods.includes('version 25h2') && osBuildNumber < 26200 && !prods.includes('24h2') && !prods.includes('22h2')) {
       return false;
     }
@@ -221,58 +233,46 @@ function isCatalogRowCompatible(row, driver, osBuildNumber) {
     }
   }
 
-  // Vendor alignment check to prevent cross-OEM false matches on shared controller IDs
+  // Vendor alignment check prevents cross-OEM false matches on shared controller IDs.
   const mfg = String(driver.Manufacturer || '').toLowerCase();
   const titleLower = row.title.toLowerCase();
-  const vendorChecks = [
-    ['nvidia', ['nvidia']],
-    ['amd', ['amd', 'advanced micro']],
-    ['advanced micro', ['amd', 'advanced micro']],
-    ['intel', ['intel']],
-    ['realtek', ['realtek']],
-    ['qualcomm', ['qualcomm', 'atheros']],
-    ['mediatek', ['mediatek']],
-    ['broadcom', ['broadcom']],
-    ['asmedia', ['asmedia']],
-    ['samsung', ['samsung']],
-    ['logitech', ['logitech']],
-    ['synaptics', ['synaptics']],
-    ['elan', ['elan']],
-  ];
-  for (const [mfgKey, titleTokens] of vendorChecks) {
+  for (const [mfgKey, titleTokens] of VENDOR_TITLE_TOKENS) {
     if (mfg.includes(mfgKey)) {
-      if (!titleTokens.some((tok) => titleLower.includes(tok))) {
-        return false;
-      }
+      if (!titleTokens.some((tok) => titleLower.includes(tok))) return false;
       break;
     }
   }
 
-  // Strict version comparison
-  const cmp = compareDottedVersions(row.version, String(driver.DriverVersion || ''));
+  // Require strictly higher 3-to-4-part version tuple.
+  const cmp = compareVersions(row.version, String(driver.DriverVersion || ''), 3);
   if (cmp <= 0) return false;
 
-  const rowVer = parseVersionTuple(row.version);
-  const instVer = parseVersionTuple(String(driver.DriverVersion || ''));
+  // Guard against inbox Windows 10.0.* placeholder drivers overriding vendor branches.
+  const rowVer = parseVersionTuple(row.version, 3);
+  const instVer = parseVersionTuple(String(driver.DriverVersion || ''), 3);
   if (rowVer && instVer && rowVer[0] === 10 && instVer[0] > 10) return false;
 
-  // Strict date check: require catalog update date to be at least 7 days newer than installed date
+  // Require catalog release date to be at least 7 days newer than installed date.
   const catMs = parseDriverDateMs(row.lastUpdated);
   const instMs = parseDriverDateMs(driver.DriverDate);
-  if (!isNaN(catMs) && !isNaN(instMs)) {
+  if (!Number.isNaN(catMs) && !Number.isNaN(instMs)) {
     if (catMs <= instMs + 7 * 86400 * 1000) return false;
   }
 
   return true;
 }
 
+/**
+ * Fetches and parses up to 25 search result rows from Microsoft Update Catalog
+ * for a normalized Hardware ID query key (e.g., `PCI\VEN_10DE&DEV_2704`).
+ */
 async function fetchCatalogRowsForQuery(queryKey) {
   const url = `https://www.catalog.update.microsoft.com/Search.aspx?q=${encodeURIComponent(queryKey)}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 7000);
   try {
     const res = await resilientFetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+      headers: { 'User-Agent': BROWSER_UA },
       signal: controller.signal,
     });
     if (!res.ok) return [];
@@ -313,8 +313,11 @@ async function fetchCatalogRowsForQuery(queryKey) {
   }
 }
 
+/**
+ * Queries Microsoft Update Catalog concurrently (6 workers, up to 36 unique HWIDs)
+ * and selects the highest-version compatible driver per query key.
+ */
 async function queryMicrosoftUpdateCatalog(drivers, osBuildNumber) {
-  // Map unique normalized Hardware ID query keys -> representative drivers
   const queryToDrivers = new Map();
   for (const drv of drivers) {
     const devName = String(drv.DeviceName || '');
@@ -322,9 +325,7 @@ async function queryMicrosoftUpdateCatalog(drivers, osBuildNumber) {
     const rawHw = String(drv.HardWareID || drv.DeviceID || '');
     const qKey = extractCatalogQueryKey(rawHw);
     if (!qKey) continue;
-    if (!queryToDrivers.has(qKey)) {
-      queryToDrivers.set(qKey, []);
-    }
+    if (!queryToDrivers.has(qKey)) queryToDrivers.set(qKey, []);
     queryToDrivers.get(qKey).push(drv);
   }
 
@@ -336,21 +337,20 @@ async function queryMicrosoftUpdateCatalog(drivers, osBuildNumber) {
   const matches = [];
   let failures = 0;
   let cursor = 0;
-  const concurrency = 6;
+  const concurrency = Math.min(6, keys.length);
 
   async function worker() {
     while (cursor < keys.length) {
-      const idx = cursor++;
-      const qKey = keys[idx];
+      const qKey = keys[cursor++];
       try {
         const rows = await fetchCatalogRowsForQuery(qKey);
         const relatedDrivers = queryToDrivers.get(qKey) || [];
         for (const drv of relatedDrivers) {
           const compatible = rows.filter((r) => isCatalogRowCompatible(r, drv, osBuildNumber));
           if (compatible.length > 0) {
-            // Pick highest driver version (preferring explicit Windows 11 match on Win11 hosts)
+            // Prefer highest version, breaking ties in favor of explicit Windows 11 listings.
             compatible.sort((a, b) => {
-              const verCmp = compareDottedVersions(b.version, a.version);
+              const verCmp = compareVersions(b.version, a.version, 3);
               if (verCmp !== 0) return verCmp;
               const a11 = a.products.toLowerCase().includes('windows 11') ? 1 : 0;
               const b11 = b.products.toLowerCase().includes('windows 11') ? 1 : 0;
@@ -376,14 +376,16 @@ async function queryMicrosoftUpdateCatalog(drivers, osBuildNumber) {
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, keys.length) }, () => worker()));
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
-  const status =
-    failures === keys.length ? 'unavailable' : failures > 0 ? 'partial' : 'ok';
-
+  const status = failures === keys.length ? 'unavailable' : failures > 0 ? 'partial' : 'ok';
   return { matches, status, checkedCount: keys.length };
 }
 
+/**
+ * Resolves direct Microsoft CDN `.cab` archive download URLs for a given
+ * Microsoft Update Catalog `updateId`.
+ */
 async function resolveCatalogCabUrls(updateId) {
   const body = new URLSearchParams({
     updateIDs: JSON.stringify([{ size: 0, languages: '', uidInfo: updateId, updateID: updateId }]),
@@ -392,7 +394,7 @@ async function resolveCatalogCabUrls(updateId) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      'User-Agent': BROWSER_UA,
     },
     body: body.toString(),
   });
@@ -404,12 +406,16 @@ async function resolveCatalogCabUrls(updateId) {
   return Array.from(new Set(cabMatches));
 }
 
-// 1. Native Windows WMI + Online Windows Update Agent (WUA) + Live MS Catalog Scanner
+// ---------------------------------------------------------------------------
+// IPC Handler 1: Native Windows WMI + WUA + MS Catalog + SDIO Scanner
+// ---------------------------------------------------------------------------
+
 ipcMain.handle('scan-pc-drivers', async () => {
   if (process.platform !== 'win32') {
     throw new Error('Native WMI driver scanning is only supported on Windows.');
   }
 
+  // Single PowerShell invocation gathers hardware inventory, signed drivers, and WUA queue.
   const psScript = `
     $ErrorActionPreference = 'SilentlyContinue'
     $osObj = Get-CimInstance Win32_OperatingSystem
@@ -502,8 +508,7 @@ ipcMain.handle('scan-pc-drivers', async () => {
         }
         try {
           const clean = (stdout || '').trim().replace(/^\uFEFF/, '');
-          const data = JSON.parse(clean);
-          resolve(data);
+          resolve(JSON.parse(clean));
         } catch {
           reject(new Error('Failed to parse Windows WMI/WUA driver inventory output.'));
         }
@@ -511,33 +516,25 @@ ipcMain.handle('scan-pc-drivers', async () => {
     );
   });
 
-  // Run live Microsoft Update Catalog check across unique Hardware IDs
   const driversList = Array.isArray(wmiPayload.drivers) ? wmiPayload.drivers : [];
   const osBuildNum = Number(wmiPayload.osBuildNumber) || 22631;
-  let catalogResult = { matches: [], status: 'unavailable', checkedCount: 0 };
-  try {
-    catalogResult = await queryMicrosoftUpdateCatalog(driversList, osBuildNum);
-  } catch {
-    catalogResult = { matches: [], status: 'unavailable', checkedCount: 0 };
-  }
 
-  // Run real SDIO DriverPack & Expert Mode scan if SDIO + indexes are present locally
-  let sdioScanResult = {
-    ran: false,
-    status: sdio.getSdioStatus(app),
-    matchesByDeviceKey: {},
-    expertByDeviceKey: {},
-    matchedCount: 0,
-    updateCount: 0,
-  };
-  try {
-    sdioScanResult = await sdio.runSdioExpertScan(app, driversList);
-  } catch {
-    sdioScanResult = {
-      ...sdioScanResult,
+  // Run independent MS Update Catalog HTTP checks and local SDIO index scan in parallel.
+  const [catalogResult, sdioScanResult] = await Promise.all([
+    queryMicrosoftUpdateCatalog(driversList, osBuildNum).catch(() => ({
+      matches: [],
+      status: 'unavailable',
+      checkedCount: 0,
+    })),
+    sdio.runSdioExpertScan(app, driversList).catch(() => ({
       ran: false,
-    };
-  }
+      status: sdio.getSdioStatus(app),
+      matchesByDeviceKey: {},
+      expertByDeviceKey: {},
+      matchedCount: 0,
+      updateCount: 0,
+    })),
+  ]);
 
   return {
     ...wmiPayload,
@@ -553,16 +550,14 @@ ipcMain.handle('scan-pc-drivers', async () => {
   };
 });
 
-// SDIO Setup, Sync Indexes, Folder Picker, Expert Mode Config & Launch
-function emitSdioProgress(evt) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('sdio-progress', evt);
-  }
-}
+// ---------------------------------------------------------------------------
+// IPC Handlers: SDIO Setup, Sync, Folder Picker & Expert Mode
+// ---------------------------------------------------------------------------
 
-ipcMain.handle('get-sdio-status', async () => {
-  return sdio.getSdioStatus(app);
-});
+const emitSdioProgress = (evt) => emitRendererEvent('sdio-progress', evt);
+const emitPatchProgress = (evt) => emitRendererEvent('patch-progress', evt);
+
+ipcMain.handle('get-sdio-status', async () => sdio.getSdioStatus(app));
 
 ipcMain.handle('setup-sdio', async (_event, opts) => {
   try {
@@ -650,37 +645,25 @@ ipcMain.handle('launch-sdio-expert', async () => {
   return await sdio.launchSdioExpertGui(app);
 });
 
-function emitPatchProgress(evt) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('patch-progress', evt);
-  }
-}
+// ---------------------------------------------------------------------------
+// IPC Handler 2: Multi-Engine UAC-Elevated Driver Installer
+// ---------------------------------------------------------------------------
 
+/**
+ * Parses a structured pipe-delimited line emitted by the elevated PowerShell
+ * runner (`STEP|<target>|<status>|<msg>` or `NODE|<target>|<status>|<msg>`).
+ */
 function parseLogLineToEvent(line) {
   const parts = line.split('|');
   if (parts[0] === 'STEP' && parts.length >= 4) {
-    return {
-      type: 'step',
-      target: parts[1],
-      status: parts[2],
-      message: parts.slice(3).join('|'),
-    };
+    return { type: 'step', target: parts[1], status: parts[2], message: parts.slice(3).join('|') };
   }
   if (parts[0] === 'NODE' && parts.length >= 4) {
-    return {
-      type: 'node',
-      target: parts[1],
-      status: parts[2],
-      message: parts.slice(3).join('|'),
-    };
+    return { type: 'node', target: parts[1], status: parts[2], message: parts.slice(3).join('|') };
   }
-  return {
-    type: 'log',
-    message: line,
-  };
+  return { type: 'log', message: line };
 }
 
-// 2. Real Dual-Engine UAC-Elevated Driver Downloader & Installer (WUA + MS Catalog CAB/pnputil)
 ipcMain.handle('install-windows-drivers', async (_event, params) => {
   if (process.platform !== 'win32') {
     return {
@@ -696,7 +679,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
     (t) =>
       t &&
       typeof t.updateId === 'string' &&
-      /^[a-zA-Z0-9._-]{4,96}$/.test(t.updateId) &&
+      /^[a-zA-Z0-9._+-]{4,128}$/.test(t.updateId) &&
       (t.source === 'windows_update' || t.source === 'ms_catalog' || t.source === 'sdio_pack')
   );
   const createRestorePoint = Boolean(params?.createRestorePoint);
@@ -728,7 +711,21 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
   const catalogTargets = targets.filter((t) => t.source === 'ms_catalog');
   const sdioTargets = targets.filter((t) => t.source === 'sdio_pack');
 
-  // Pre-download Microsoft Update Catalog .cab packages into %TEMP% before requesting UAC
+  const recordPreFailure = (target, msg) => {
+    preLogs.push(msg);
+    cabFailures.push({
+      updateId: target.updateId,
+      title: target.name,
+      resultCode: 4,
+      hresult: '',
+      rebootRequired: false,
+      status: 'failed',
+      message: msg,
+    });
+    emitPatchProgress({ type: 'node', target: target.updateId, status: 'failed', message: msg });
+  };
+
+  // Pre-stage 1: Download & hash Microsoft Update Catalog `.cab` packages prior to UAC prompt.
   if (catalogTargets.length > 0) {
     emitPatchProgress({
       type: 'step',
@@ -748,18 +745,10 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
 
         const cabUrls = await resolveCatalogCabUrls(ct.updateId);
         if (cabUrls.length === 0) {
-          const msg = `No direct .cab archive found in Microsoft Update Catalog for ${ct.name}. Use OEM Portal or MS Catalog link.`;
-          preLogs.push(msg);
-          cabFailures.push({
-            updateId: ct.updateId,
-            title: ct.name,
-            resultCode: 4,
-            hresult: '',
-            rebootRequired: false,
-            status: 'failed',
-            message: msg,
-          });
-          emitPatchProgress({ type: 'node', target: ct.updateId, status: 'failed', message: msg });
+          recordPreFailure(
+            ct,
+            `No direct .cab archive found in Microsoft Update Catalog for ${ct.name}. Use OEM Portal or MS Catalog link.`
+          );
           continue;
         }
 
@@ -772,9 +761,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           message: `Downloading Microsoft-signed .cab for ${ct.name}...`,
         });
 
-        const dlRes = await resilientFetch(cabUrl, {
-          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
-        });
+        const dlRes = await resilientFetch(cabUrl, { headers: { 'User-Agent': BROWSER_UA } });
         if (!dlRes.ok || !dlRes.body) {
           throw new Error(`HTTP ${dlRes.status} downloading ${cabUrl}`);
         }
@@ -785,7 +772,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           throw new Error(`Downloaded file for ${ct.name} failed Microsoft Cabinet (MSCF) header check.`);
         }
 
-        // Verify SHA-1 embedded in Microsoft Update CDN filename if present, then compute authoritative SHA-256
+        // Verify CDN-embedded SHA-1 checksum when present in Microsoft's archive filename.
         const urlSha1Match = /_([0-9a-f]{40})\.cab(?:\?|$)/i.exec(cabUrl);
         if (urlSha1Match) {
           const actualSha1 = await computeFileHash(cabFile, 'sha1');
@@ -794,6 +781,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           }
         }
 
+        // Record authoritative SHA-256 so the UAC-elevated script re-verifies before `pnputil.exe`.
         const cabSha256 = await computeFileHash(cabFile, 'sha256');
         const sizeMb = (stat.size / (1024 * 1024)).toFixed(1);
         const dlMsg = `Downloaded ${ct.name} (${sizeMb} MB .cab) · SHA-256: ${cabSha256}`;
@@ -807,39 +795,20 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           expectedSha256: cabSha256,
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : `Failed to download .cab for ${ct.name}`;
-        preLogs.push(msg);
-        cabFailures.push({
-          updateId: ct.updateId,
-          title: ct.name,
-          resultCode: 4,
-          hresult: '',
-          rebootRequired: false,
-          status: 'failed',
-          message: msg,
-        });
-        emitPatchProgress({ type: 'node', target: ct.updateId, status: 'failed', message: msg });
+        recordPreFailure(
+          ct,
+          err instanceof Error ? err.message : `Failed to download .cab for ${ct.name}`
+        );
       }
     }
   }
 
-  // Extract locally cached SDIO DriverPack INFs or queue SDIO torrent pack installation
+  // Pre-stage 2: Download (via HTTPS WebSeed) & extract SDIO DriverPack INFs, then hash manifest.
   const sdioStatus = sdio.getSdioStatus(app);
   if (sdioTargets.length > 0) {
     if (!sdioStatus.installed || !sdioStatus.exePath || !sdioStatus.sdioDir) {
       for (const st of sdioTargets) {
-        const msg = `SDIO binary not found locally for ${st.name}. Configure SDIO first.`;
-        preLogs.push(msg);
-        cabFailures.push({
-          updateId: st.updateId,
-          title: st.name,
-          resultCode: 4,
-          hresult: '',
-          rebootRequired: false,
-          status: 'failed',
-          message: msg,
-        });
-        emitPatchProgress({ type: 'node', target: st.updateId, status: 'failed', message: msg });
+        recordPreFailure(st, `SDIO binary not found locally for ${st.name}. Configure SDIO first.`);
       }
     } else {
       emitPatchProgress({
@@ -850,12 +819,14 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
       });
 
       for (const st of sdioTargets) {
-        let packPath = st.packName && sdioStatus.driversDir
-          ? path.join(sdioStatus.driversDir, path.basename(st.packName))
-          : null;
+        const safeInfPath = sanitizeArchiveInfPath(st.infPath);
+        let packPath =
+          st.packName && sdioStatus.driversDir
+            ? path.join(sdioStatus.driversDir, path.basename(st.packName))
+            : null;
 
-        // If DriverPack .7z is not cached locally yet, download directly over official SDIO HTTPS WebSeed (no BitTorrent P2P required)
-        if ((!packPath || !fs.existsSync(packPath)) && st.packName && st.infPath) {
+        // Fetch uncached `.7z` DriverPack over official HTTPS WebSeed before prompting UAC.
+        if ((!packPath || !fs.existsSync(packPath)) && st.packName && safeInfPath) {
           emitPatchProgress({
             type: 'node',
             target: st.updateId,
@@ -876,18 +847,18 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
           }
         }
 
-        if (packPath && fs.existsSync(packPath) && st.infPath) {
+        if (packPath && fs.existsSync(packPath) && safeInfPath) {
           const safeId = st.updateId.replace(/[^a-zA-Z0-9_-]/g, '_');
           const outDir = path.join(cabsDir, `sdio_${safeId}`);
           fs.mkdirSync(outDir, { recursive: true });
-          const infFolder = path.dirname(st.infPath).replace(/^\.\\/, '');
-          const extractFilter = infFolder && infFolder !== '.' ? `${infFolder}\\*` : path.basename(st.infPath);
+          const infFolder = path.dirname(safeInfPath).replace(/^\.\\/, '');
+          const extractFilter = infFolder && infFolder !== '.' ? `${infFolder}\\*` : path.basename(safeInfPath);
 
           emitPatchProgress({
             type: 'node',
             target: st.updateId,
             status: 'downloading',
-            message: `Extracting ${path.basename(st.infPath)} from ${path.basename(packPath)}...`,
+            message: `Extracting ${path.basename(safeInfPath)} from ${path.basename(packPath)}...`,
           });
 
           try {
@@ -916,21 +887,13 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
               expectedSha256: manifest.sha256,
             });
           } catch (err) {
-            const msg = err instanceof Error ? err.message : `Failed to extract ${path.basename(packPath)}`;
-            preLogs.push(msg);
-            cabFailures.push({
-              updateId: st.updateId,
-              title: st.name,
-              resultCode: 4,
-              hresult: '',
-              rebootRequired: false,
-              status: 'failed',
-              message: msg,
-            });
-            emitPatchProgress({ type: 'node', target: st.updateId, status: 'failed', message: msg });
+            recordPreFailure(
+              st,
+              err instanceof Error ? err.message : `Failed to extract ${path.basename(packPath)}`
+            );
           }
         } else {
-          // HTTPS WebSeed failed or package missing -> queue elevated SDIO fallback
+          // HTTPS WebSeed unavailable or unsafe/missing INF path -> queue elevated SDIO engine fallback.
           sdioOnlineTargets.push({
             updateId: st.updateId,
             title: st.name,
@@ -947,11 +910,17 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
     }
   }
 
-  if (wuaIds.length === 0 && cabPackages.length === 0 && sdioExtractDirs.length === 0 && sdioOnlineTargets.length === 0) {
+  // Bail early before requesting UAC if nothing survived pre-staging.
+  if (
+    wuaIds.length === 0 &&
+    cabPackages.length === 0 &&
+    sdioExtractDirs.length === 0 &&
+    sdioOnlineTargets.length === 0
+  ) {
     try {
       fs.rmSync(jobDir, { recursive: true, force: true });
     } catch {
-      // Ignore
+      // Ignore cleanup failure.
     }
     return {
       success: false,
@@ -980,16 +949,58 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
   );
   fs.writeFileSync(logPath, '', 'utf8');
 
+  // Elevated PowerShell runner: shared helpers prevent drift between Phase B (.cab) and Phase C (SDIO).
   const elevatedScript = `
 $ErrorActionPreference = 'Stop'
 $jobDir = $PSScriptRoot
 $configPath = Join-Path $jobDir 'config.json'
 $logPath = Join-Path $jobDir 'status.log'
 $resultPath = Join-Path $jobDir 'result.json'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function Write-JobLog([string]$msg) {
-  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   [System.IO.File]::AppendAllText($logPath, "$msg\`n", $utf8NoBom)
+}
+
+function Test-ExtractedAuthenticode([string]$dirPath, [string]$uid, [string]$title, [string]$sha) {
+  $sigFiles = @(Get-ChildItem -Path $dirPath -Include '*.cat','*.sys' -Recurse -ErrorAction SilentlyContinue)
+  foreach ($sf in $sigFiles) {
+    $sig = Get-AuthenticodeSignature -FilePath $sf.FullName -ErrorAction SilentlyContinue
+    if ($sig -and $sig.Status -eq 'HashMismatch') {
+      $msg = "Corrupted digital signature (HashMismatch) on $($sf.Name) inside $title; blocked pnputil.exe."
+      Write-JobLog "NODE|$uid|failed|$msg"
+      return [PSCustomObject]@{ ok = $false; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $sha; message = $msg } }
+    }
+  }
+  return [PSCustomObject]@{ ok = $true; outcome = $null }
+}
+
+function Invoke-PnpUtilPackage([string]$extractDir, [string]$uid, [string]$title, [string]$sha, [string]$prefixLabel) {
+  $infFiles = @(Get-ChildItem -Path $extractDir -Filter '*.inf' -Recurse -ErrorAction SilentlyContinue)
+  if ($infFiles.Count -eq 0) {
+    $msg = "No .inf setup files found inside verified archive for $title."
+    Write-JobLog "NODE|$uid|failed|$msg"
+    return [PSCustomObject]@{ ok = $false; reboot = $false; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 4; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $sha; message = $msg } }
+  }
+
+  Write-JobLog "NODE|$uid|installing|Running pnputil.exe /add-driver *.inf /subdirs /install for $title..."
+  $pnpOut = & pnputil.exe /add-driver "$extractDir\\*.inf" /subdirs /install 2>&1 | Out-String
+  $pnpCode = $LASTEXITCODE
+
+  if ($pnpCode -eq 0 -or $pnpCode -eq 3010) {
+    $rebootReq = ($pnpCode -eq 3010)
+    $nodeStatus = if ($rebootReq) { 'reboot_required' } else { 'done' }
+    $shortSha = $sha.Substring(0, [Math]::Min(12, $sha.Length))
+    $msg = if ($rebootReq) { "$prefixLabel installed $title [SHA-256: $shortSha...] (Reboot required)." } else { "$prefixLabel installed $title [SHA-256: $shortSha...] (ExitCode=0)." }
+    Write-JobLog "NODE|$uid|$nodeStatus|$msg"
+    return [PSCustomObject]@{ ok = $true; reboot = $rebootReq; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $rebootReq; status = $nodeStatus; sha256 = $sha; message = $msg } }
+  }
+
+  $cleanOut = ($pnpOut -replace '\s+', ' ').Trim()
+  if ($cleanOut.Length -gt 220) { $cleanOut = $cleanOut.Substring(0, 220) + '...' }
+  $msg = "pnputil.exe exited with code $pnpCode for $title ($cleanOut)"
+  Write-JobLog "NODE|$uid|failed|$msg"
+  return [PSCustomObject]@{ ok = $false; reboot = $false; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $sha; message = $msg } }
 }
 
 $cfg = Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -1033,7 +1044,7 @@ try {
     Write-JobLog "STEP|RESTORE|skipped|$restoreMsg"
   }
 
-  # Phase A: Install Windows Update Agent (WUA) packages if requested
+  # Phase A: Install Windows Update Agent (WUA) packages
   if ($wuaIds.Count -gt 0) {
     Write-JobLog "STEP|CATALOG|running|Authenticating Windows Update Agent (WUA) packages..."
     $session = New-Object -ComObject Microsoft.Update.Session
@@ -1105,7 +1116,7 @@ try {
     }
   }
 
-  # Phase B: Verify SHA-256 + Signatures, then extract and install Microsoft Update Catalog .CAB packages via pnputil.exe
+  # Phase B: Verify SHA-256 + Signatures, extract .CAB, and install via pnputil.exe
   if ($cabPackages.Count -gt 0) {
     Write-JobLog "STEP|CATALOG|done|Verified $($cabPackages.Count) downloaded Microsoft Catalog .cab package(s)."
     Write-JobLog "STEP|SHA256|running|Verifying cryptographic SHA-256 digests & signatures prior to pnputil.exe..."
@@ -1120,8 +1131,7 @@ try {
       Write-JobLog "NODE|$uid|verifying|Checking SHA-256 digest & signature for $title..."
 
       if (-not (Test-Path $cabFile) -or [string]::IsNullOrWhiteSpace($expectedSha)) {
-        $shaAllOk = $false
-        $overallSuccess = $false
+        $shaAllOk = $false; $overallSuccess = $false
         $msg = "SHA-256 integrity check failed: missing .cab or expected digest for $title; blocked pnputil.exe."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = ''; message = $msg }
@@ -1130,8 +1140,7 @@ try {
 
       $actualSha = (Get-FileHash -Path $cabFile -Algorithm SHA256).Hash.ToLowerInvariant()
       if ($actualSha -ne $expectedSha) {
-        $shaAllOk = $false
-        $overallSuccess = $false
+        $shaAllOk = $false; $overallSuccess = $false
         $msg = "SHA-256 mismatch for $title (expected $expectedSha, got $actualSha); blocked pnputil.exe."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
@@ -1140,8 +1149,7 @@ try {
 
       $cabSig = Get-AuthenticodeSignature -FilePath $cabFile -ErrorAction SilentlyContinue
       if ($cabSig -and $cabSig.Status -eq 'HashMismatch') {
-        $shaAllOk = $false
-        $overallSuccess = $false
+        $shaAllOk = $false; $overallSuccess = $false
         $msg = "Authenticode signature HashMismatch detected on $title .cab; blocked pnputil.exe."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
@@ -1151,22 +1159,20 @@ try {
       $extractDir = Join-Path $jobDir ("ext_" + $uid)
       New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
       & expand.exe -F:* $cabFile $extractDir | Out-Null
-
-      $payloadTampered = $false
-      $sigFiles = @(Get-ChildItem -Path $extractDir -Include '*.cat','*.sys' -Recurse -ErrorAction SilentlyContinue)
-      foreach ($sf in $sigFiles) {
-        $s = Get-AuthenticodeSignature -FilePath $sf.FullName -ErrorAction SilentlyContinue
-        if ($s -and $s.Status -eq 'HashMismatch') {
-          $payloadTampered = $true
-          $shaAllOk = $false
-          $overallSuccess = $false
-          $msg = "Corrupted digital signature (HashMismatch) on $($sf.Name) inside $title; blocked pnputil.exe."
-          Write-JobLog "NODE|$uid|failed|$msg"
-          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
-          break
-        }
+      if ($LASTEXITCODE -ne 0) {
+        $shaAllOk = $false; $overallSuccess = $false
+        $msg = "expand.exe failed extracting $title .cab (ExitCode=$LASTEXITCODE); blocked pnputil.exe."
+        Write-JobLog "NODE|$uid|failed|$msg"
+        $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $LASTEXITCODE; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
+        continue
       }
-      if ($payloadTampered) { continue }
+
+      $sigCheck = Test-ExtractedAuthenticode -dirPath $extractDir -uid $uid -title $title -sha $actualSha
+      if (-not $sigCheck.ok) {
+        $shaAllOk = $false; $overallSuccess = $false
+        $outcomes += $sigCheck.outcome
+        continue
+      }
 
       Write-JobLog "NODE|$uid|verifying|SHA-256 verified ($($actualSha.Substring(0,16))...) for $title."
       $verifiedCabs += [PSCustomObject]@{ updateId = $uid; title = $title; extractDir = $extractDir; sha256 = $actualSha }
@@ -1181,44 +1187,15 @@ try {
     if ($verifiedCabs.Count -gt 0) {
       Write-JobLog "STEP|PNPUTIL|running|Installing verified .inf drivers via pnputil.exe..."
       foreach ($vpkg in $verifiedCabs) {
-        $uid = [string]$vpkg.updateId
-        $title = [string]$vpkg.title
-        $extractDir = [string]$vpkg.extractDir
-        $actualSha = [string]$vpkg.sha256
-
-        $infFiles = @(Get-ChildItem -Path $extractDir -Filter '*.inf' -Recurse)
-        if ($infFiles.Count -eq 0) {
-          $overallSuccess = $false
-          $msg = "No .inf setup files found inside verified archive for $title."
-          Write-JobLog "NODE|$uid|failed|$msg"
-          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 4; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
-          continue
-        }
-
-        Write-JobLog "NODE|$uid|installing|Running pnputil.exe /add-driver *.inf /subdirs /install for $title..."
-        $pnpOut = & pnputil.exe /add-driver "$extractDir\\*.inf" /subdirs /install 2>&1 | Out-String
-        $pnpCode = $LASTEXITCODE
-
-        if ($pnpCode -eq 0 -or $pnpCode -eq 3010) {
-          $rebootReq = ($pnpCode -eq 3010)
-          if ($rebootReq) { $anyReboot = $true }
-          $nodeStatus = if ($rebootReq) { 'reboot_required' } else { 'done' }
-          $msg = if ($rebootReq) { "pnputil.exe installed $title [SHA-256: $($actualSha.Substring(0,12))...] (Reboot required)." } else { "pnputil.exe installed $title [SHA-256: $($actualSha.Substring(0,12))...] (ExitCode=0)." }
-          Write-JobLog "NODE|$uid|$nodeStatus|$msg"
-          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $rebootReq; status = $nodeStatus; sha256 = $actualSha; message = $msg }
-        } else {
-          $overallSuccess = $false
-          $cleanOut = ($pnpOut -replace '\s+', ' ').Trim()
-          if ($cleanOut.Length -gt 220) { $cleanOut = $cleanOut.Substring(0, 220) + '...' }
-          $msg = "pnputil.exe exited with code $pnpCode for $title ($cleanOut)"
-          Write-JobLog "NODE|$uid|failed|$msg"
-          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
-        }
+        $pnpRes = Invoke-PnpUtilPackage -extractDir ([string]$vpkg.extractDir) -uid ([string]$vpkg.updateId) -title ([string]$vpkg.title) -sha ([string]$vpkg.sha256) -prefixLabel 'pnputil.exe'
+        if ($pnpRes.reboot) { $anyReboot = $true }
+        if (-not $pnpRes.ok) { $overallSuccess = $false }
+        $outcomes += $pnpRes.outcome
       }
     }
   }
 
-  # Phase C: Verify SHA-256 manifest + signatures on extracted SDIO DriverPack INFs, then install via pnputil.exe
+  # Phase C: Verify SHA-256 manifest + signatures on extracted SDIO DriverPacks, then install via pnputil.exe
   if ($sdioExtractDirs.Count -gt 0) {
     Write-JobLog "STEP|CATALOG|done|Prepared $($sdioExtractDirs.Count) extracted SDIO DriverPack package(s)."
     Write-JobLog "STEP|SHA256|running|Verifying SDIO package SHA-256 manifests & Authenticode signatures prior to pnputil.exe..."
@@ -1248,29 +1225,19 @@ try {
       $shaObj.Dispose()
 
       if ([string]::IsNullOrWhiteSpace($expectedSha) -or $actualSha -ne $expectedSha) {
-        $sdioShaOk = $false
-        $overallSuccess = $false
+        $sdioShaOk = $false; $overallSuccess = $false
         $msg = "SDIO manifest SHA-256 mismatch for $title (expected $expectedSha, got $actualSha); blocked pnputil.exe."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
         continue
       }
 
-      $sdioTampered = $false
-      $sigFiles = @(Get-ChildItem -Path $extractDir -Include '*.cat','*.sys' -Recurse -ErrorAction SilentlyContinue)
-      foreach ($sf in $sigFiles) {
-        $s = Get-AuthenticodeSignature -FilePath $sf.FullName -ErrorAction SilentlyContinue
-        if ($s -and $s.Status -eq 'HashMismatch') {
-          $sdioTampered = $true
-          $sdioShaOk = $false
-          $overallSuccess = $false
-          $msg = "Corrupted digital signature (HashMismatch) on $($sf.Name) inside SDIO package $title; blocked pnputil.exe."
-          Write-JobLog "NODE|$uid|failed|$msg"
-          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
-          break
-        }
+      $sigCheck = Test-ExtractedAuthenticode -dirPath $extractDir -uid $uid -title ("SDIO package " + $title) -sha $actualSha
+      if (-not $sigCheck.ok) {
+        $sdioShaOk = $false; $overallSuccess = $false
+        $outcomes += $sigCheck.outcome
+        continue
       }
-      if ($sdioTampered) { continue }
 
       Write-JobLog "NODE|$uid|verifying|SDIO SHA-256 manifest verified ($($actualSha.Substring(0,16))...) for $title."
       $verifiedSdio += [PSCustomObject]@{ updateId = $uid; title = $title; extractDir = $extractDir; sha256 = $actualSha }
@@ -1285,34 +1252,15 @@ try {
     if ($verifiedSdio.Count -gt 0) {
       Write-JobLog "STEP|PNPUTIL|running|Installing verified SDIO DriverPack .inf package(s) via pnputil.exe..."
       foreach ($pkg in $verifiedSdio) {
-        $uid = [string]$pkg.updateId
-        $title = [string]$pkg.title
-        $extractDir = [string]$pkg.extractDir
-        $actualSha = [string]$pkg.sha256
-        Write-JobLog "NODE|$uid|installing|Running pnputil.exe /add-driver on verified SDIO package for $title..."
-        $pnpOut = & pnputil.exe /add-driver "$extractDir\\*.inf" /subdirs /install 2>&1 | Out-String
-        $pnpCode = $LASTEXITCODE
-
-        if ($pnpCode -eq 0 -or $pnpCode -eq 3010) {
-          $rebootReq = ($pnpCode -eq 3010)
-          if ($rebootReq) { $anyReboot = $true }
-          $nodeStatus = if ($rebootReq) { 'reboot_required' } else { 'done' }
-          $msg = if ($rebootReq) { "SDIO + pnputil.exe installed $title [SHA-256: $($actualSha.Substring(0,12))...] (Reboot required)." } else { "SDIO + pnputil.exe installed $title [SHA-256: $($actualSha.Substring(0,12))...] (ExitCode=0)." }
-          Write-JobLog "NODE|$uid|$nodeStatus|$msg"
-          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $rebootReq; status = $nodeStatus; sha256 = $actualSha; message = $msg }
-        } else {
-          $overallSuccess = $false
-          $cleanOut = ($pnpOut -replace '\s+', ' ').Trim()
-          if ($cleanOut.Length -gt 220) { $cleanOut = $cleanOut.Substring(0, 220) + '...' }
-          $msg = "pnputil.exe exited with code $pnpCode for SDIO package $title ($cleanOut)"
-          Write-JobLog "NODE|$uid|failed|$msg"
-          $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $pnpCode; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
-        }
+        $pnpRes = Invoke-PnpUtilPackage -extractDir ([string]$pkg.extractDir) -uid ([string]$pkg.updateId) -title ([string]$pkg.title) -sha ([string]$pkg.sha256) -prefixLabel 'SDIO + pnputil.exe'
+        if ($pnpRes.reboot) { $anyReboot = $true }
+        if (-not $pnpRes.ok) { $overallSuccess = $false }
+        $outcomes += $pnpRes.outcome
       }
     }
   }
 
-  # Phase D: Download & install uncached SDIO DriverPacks via elevated SDIO Expert Mode script
+  # Phase D: Download & install uncached SDIO DriverPacks via elevated SDIO Expert Mode fallback
   if ($sdioOnlineTargets.Count -gt 0 -and (Test-Path $sdioExePath)) {
     Write-JobLog "STEP|CATALOG|running|Downloading & installing SDIO DriverPacks via elevated SDIO engine..."
     Write-JobLog "STEP|PNPUTIL|running|Executing SDIO script (get driverpacks updates -> select missing better newer -> install)..."
@@ -1331,8 +1279,7 @@ try {
       'install'
       'end'
     ) -join [Environment]::NewLine
-    $utf8NoBom2 = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($sdioScriptPath, $sdioScriptBody, $utf8NoBom2)
+    [System.IO.File]::WriteAllText($sdioScriptPath, $sdioScriptBody, $utf8NoBom)
 
     foreach ($st in $sdioOnlineTargets) {
       Write-JobLog "NODE|$($st.updateId)|installing|SDIO downloading & installing $($st.packName) for $($st.title)..."
@@ -1381,12 +1328,12 @@ $finalPayload = @{
   results = @($outcomes)
   error = $fatalError
 }
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($resultPath, ($finalPayload | ConvertTo-Json -Depth 5 -Compress), $utf8NoBom)
 `;
 
   fs.writeFileSync(scriptPath, elevatedScript, 'utf8');
 
+  // Stream live progress updates from the elevated script's `status.log` back to the UI.
   let lastLineCount = 0;
   const collectedLogs = [...preLogs];
 
@@ -1396,73 +1343,60 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
       const content = fs.readFileSync(logPath, 'utf8');
       const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
       while (lastLineCount < lines.length) {
-        const line = lines[lastLineCount++];
-        const evt = parseLogLineToEvent(line);
+        const evt = parseLogLineToEvent(lines[lastLineCount++]);
         collectedLogs.push(evt.message);
         emitPatchProgress(evt);
       }
     } catch {
-      // Ignore transient read race
+      // Ignore transient file read races while the elevated runner appends.
     }
   };
 
   const timer = setInterval(pollLog, 350);
+  const { stderr: errText, canceled } = await runElevatedPowerShellScript(scriptPath);
+  clearInterval(timer);
+  pollLog();
 
-  return new Promise((resolve) => {
-    const escapedPath = scriptPath.replace(/'/g, "''");
-    const launcherCmd = `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${escapedPath}') -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode`;
+  let resultData = null;
+  try {
+    if (fs.existsSync(resultPath)) {
+      const raw = fs.readFileSync(resultPath, 'utf8').replace(/^\uFEFF/, '');
+      resultData = JSON.parse(raw);
+    }
+  } catch {
+    // Result file may be absent if UAC was canceled or PowerShell crashed early.
+  }
 
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', launcherCmd],
-      { windowsHide: true },
-      (error, _stdout, stderr) => {
-        clearInterval(timer);
-        pollLog();
+  try {
+    fs.rmSync(jobDir, { recursive: true, force: true });
+  } catch {
+    // Ignore temporary job folder cleanup failure.
+  }
 
-        let resultData = null;
-        try {
-          if (fs.existsSync(resultPath)) {
-            const raw = fs.readFileSync(resultPath, 'utf8').replace(/^\uFEFF/, '');
-            resultData = JSON.parse(raw);
-          }
-        } catch {
-          // Ignore parse error
-        }
+  if (resultData) {
+    return {
+      ...resultData,
+      results: [...(resultData.results || []), ...cabFailures],
+      success: Boolean(resultData.success && cabFailures.length === 0),
+      logs: collectedLogs,
+    };
+  }
 
-        try {
-          fs.rmSync(jobDir, { recursive: true, force: true });
-        } catch {
-          // Ignore cleanup error
-        }
-
-        if (resultData) {
-          resolve({
-            ...resultData,
-            results: [...(resultData.results || []), ...cabFailures],
-            success: Boolean(resultData.success && cabFailures.length === 0),
-            logs: collectedLogs,
-          });
-          return;
-        }
-
-        const errText = (stderr || error?.message || '').trim();
-        const canceled = /canceled by the user|cancelled by the user|1223/i.test(errText);
-        resolve({
-          success: false,
-          canceledByUser: canceled,
-          results: cabFailures,
-          logs: collectedLogs,
-          error: canceled
-            ? 'Administrator permission (UAC) was declined. No drivers were modified.'
-            : errText || 'Elevated driver installation failed to return a result.',
-        });
-      }
-    );
-  });
+  return {
+    success: false,
+    canceledByUser: canceled,
+    results: cabFailures,
+    logs: collectedLogs,
+    error: canceled
+      ? 'Administrator permission (UAC) was declined. No drivers were modified.'
+      : errText || 'Elevated driver installation failed to return a result.',
+  };
 });
 
-// 3. Real UAC-Elevated Local .INF Package Installer via pnputil.exe
+// ---------------------------------------------------------------------------
+// IPC Handler 3: UAC-Elevated Local `.INF` Installer via `pnputil.exe`
+// ---------------------------------------------------------------------------
+
 ipcMain.handle('install-local-inf', async () => {
   if (process.platform !== 'win32') {
     return {
@@ -1482,6 +1416,7 @@ ipcMain.handle('install-local-inf', async () => {
   }
 
   const infPath = pick.filePaths[0];
+  // Hash before UAC so the elevated script detects TOCTOU tampering prior to `pnputil.exe`.
   const expectedInfSha256 = await computeFileHash(infPath, 'sha256');
   const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-inf-'));
   const outPath = path.join(jobDir, 'pnputil.txt');
@@ -1491,80 +1426,74 @@ ipcMain.handle('install-local-inf', async () => {
   const safeOut = outPath.replace(/'/g, "''");
 
   const psInfScript = `
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $actualSha = (Get-FileHash -Path '${safeInf}' -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actualSha -ne '${expectedInfSha256}') {
-  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   [System.IO.File]::WriteAllText('${safeOut}', "87\`nSHA-256 integrity mismatch: expected ${expectedInfSha256}, got $actualSha", $utf8NoBom)
   exit 87
 }
 $output = & pnputil.exe /add-driver '${safeInf}' /install 2>&1 | Out-String
 $code = $LASTEXITCODE
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText('${safeOut}', "$code\`n$output", $utf8NoBom)
 exit $code
 `;
   fs.writeFileSync(scriptPath, psInfScript, 'utf8');
 
-  return new Promise((resolve) => {
-    const escapedPath = scriptPath.replace(/'/g, "''");
-    const launcherCmd = `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${escapedPath}') -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode`;
+  const { error, stderr: errText, canceled } = await runElevatedPowerShellScript(scriptPath);
 
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', launcherCmd],
-      { windowsHide: true },
-      (error, _stdout, stderr) => {
-        let pnpOutput = '';
-        let exitCode = error ? 1 : 0;
-        try {
-          if (fs.existsSync(outPath)) {
-            const raw = fs.readFileSync(outPath, 'utf8');
-            const firstNl = raw.indexOf('\n');
-            if (firstNl !== -1) {
-              exitCode = Number(raw.slice(0, firstNl).trim()) || 0;
-              pnpOutput = raw.slice(firstNl + 1).trim();
-            } else {
-              pnpOutput = raw.trim();
-            }
-          }
-        } catch {
-          // Ignore read error
-        }
-
-        try {
-          fs.rmSync(jobDir, { recursive: true, force: true });
-        } catch {
-          // Ignore cleanup error
-        }
-
-        const errText = (stderr || error?.message || '').trim();
-        const canceled = /canceled by the user|cancelled by the user|1223/i.test(errText);
-
-        if (canceled) {
-          resolve({
-            success: false,
-            canceledByUser: true,
-            infPath,
-            sha256: expectedInfSha256,
-            error: 'Administrator permission (UAC) was declined. INF was not installed.',
-          });
-          return;
-        }
-
-        resolve({
-          success: exitCode === 0 || exitCode === 3010,
-          infPath,
-          sha256: expectedInfSha256,
-          output: pnpOutput || (exitCode === 0 ? 'Driver package added and installed via pnputil.exe.' : errText),
-          error: exitCode === 0 || exitCode === 3010 ? undefined : pnpOutput || errText || `pnputil.exe exited with code ${exitCode}`,
-        });
+  let pnpOutput = '';
+  let exitCode = error ? 1 : 0;
+  try {
+    if (fs.existsSync(outPath)) {
+      const raw = fs.readFileSync(outPath, 'utf8');
+      const firstNl = raw.indexOf('\n');
+      if (firstNl !== -1) {
+        const parsedCode = Number(raw.slice(0, firstNl).trim());
+        if (!Number.isNaN(parsedCode)) exitCode = parsedCode;
+        pnpOutput = raw.slice(firstNl + 1).trim();
+      } else {
+        pnpOutput = raw.trim();
       }
-    );
-  });
+    }
+  } catch {
+    // Ignore output read error.
+  }
+
+  try {
+    fs.rmSync(jobDir, { recursive: true, force: true });
+  } catch {
+    // Ignore temp folder cleanup failure.
+  }
+
+  if (canceled) {
+    return {
+      success: false,
+      canceledByUser: true,
+      infPath,
+      sha256: expectedInfSha256,
+      error: 'Administrator permission (UAC) was declined. INF was not installed.',
+    };
+  }
+
+  const succeeded = exitCode === 0 || exitCode === 3010;
+  return {
+    success: succeeded,
+    infPath,
+    sha256: expectedInfSha256,
+    output: pnpOutput || (exitCode === 0 ? 'Driver package added and installed via pnputil.exe.' : errText),
+    error: succeeded ? undefined : pnpOutput || errText || `pnputil.exe exited with code ${exitCode}`,
+  };
 });
 
+// ---------------------------------------------------------------------------
+// IPC Handlers: Safe External & Windows Utility Launchers
+// ---------------------------------------------------------------------------
+
 ipcMain.handle('open-external', async (_event, url) => {
-  if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('ms-settings:'))) {
+  if (
+    typeof url === 'string' &&
+    (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('ms-settings:'))
+  ) {
     await shell.openExternal(url);
     return true;
   }
@@ -1591,6 +1520,7 @@ ipcMain.handle('run-winget-upgrade', async (_event, command) => {
   if (process.platform !== 'win32' || typeof command !== 'string') {
     return false;
   }
+  // Strict allowlist prevents shell metacharacter injection via winget commands.
   const trimmed = command.trim();
   if (!/^winget\s+(upgrade|install|search)\s+[a-zA-Z0-9._\-\s]+$/.test(trimmed)) {
     return false;

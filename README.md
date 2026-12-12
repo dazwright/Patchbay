@@ -29,3 +29,7 @@ This repository includes `.github/workflows/build-windows.yml`, which automatica
 npm install
 npm run dist:win
 ```
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

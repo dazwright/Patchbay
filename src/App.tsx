@@ -1,9 +1,24 @@
+/**
+ * @fileoverview Root application shell for PatchBay.
+ *
+ * Orchestrates two runtime modes transparently:
+ *   - **Native Electron mode (`window.electronAPI?.isElectron`)**: Runs live
+ *     Windows WMI + WUA + Microsoft Update Catalog + SDIO scans on mount,
+ *     auto-syncs SDIO DriverPack indexes in the background, and dispatches
+ *     UAC-elevated driver installs with live progress streaming.
+ *   - **Web preview mode (`npm run dev`)**: Loads browser-probed reference
+ *     hardware (or connects to the optional loopback WMI agent) so UI/design
+ *     contributors can iterate without Windows elevation, while honestly
+ *     blocking live driver installation in the browser sandbox.
+ */
+
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { DriverItem, SystemSpecs } from './types/driver';
 import {
   detectBrowserHardware,
   getInitialDrivers,
   parsePowerShellDriverExport,
+  resolveDriverInstallTarget,
 } from './services/hardwareScanner';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { TopologyCanvas } from './components/TopologyCanvas';
@@ -31,6 +46,32 @@ const INITIAL_PIPELINE: ExecutionPipelineState = {
   logs: [],
 };
 
+/** Fallback placeholder shown in the inspector while the initial WMI scan is running. */
+const SCANNING_PLACEHOLDER_NODE: DriverItem = {
+  id: 'placeholder',
+  name: 'Scanning Hardware...',
+  busLane: 'WMI · WUA · SDIO',
+  category: 'system',
+  manufacturer: 'Windows',
+  hardwareId: 'Pending WMI enumeration',
+  infFile: 'pending.inf',
+  sha256: '—',
+  installedVersion: '—',
+  shortInstalledVersion: '—',
+  installedDate: '—',
+  latestVersion: '—',
+  shortLatestVersion: '—',
+  latestDate: '—',
+  severity: 'up_to_date',
+  staged: false,
+  whqlCertified: true,
+  fileSize: '—',
+  releaseType: 'WHQL Certified',
+  releaseNotes: ['Querying local Windows Driver Store, Windows Update Agent, and SDIO indexes...'],
+  downloadUrl: '',
+  microsoftCatalogUrl: '',
+};
+
 export default function App() {
   const isElectron = typeof window !== 'undefined' && !!window.electronAPI?.isElectron;
 
@@ -43,7 +84,7 @@ export default function App() {
           if (parsed && parsed.osBuild && parsed.busClockMhz) return parsed;
         }
       } catch {
-        // Ignore storage error
+        // Ignore corrupt/restricted localStorage entries.
       }
     }
     const probed = detectBrowserHardware();
@@ -72,7 +113,7 @@ export default function App() {
           if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].busLane) return parsed;
         }
       } catch {
-        // Ignore storage error
+        // Ignore storage errors in web preview.
       }
     }
     return isElectron ? [] : getInitialDrivers(specs.gpuName);
@@ -90,27 +131,34 @@ export default function App() {
     tab: 'rollback',
   });
 
-  // Persist hardware topology locally in web preview mode
+  // Persist hardware topology locally only in browser preview mode.
   useEffect(() => {
     if (isElectron) return;
     try {
       localStorage.setItem(STORAGE_SPECS_KEY, JSON.stringify(specs));
       localStorage.setItem(STORAGE_DRIVERS_KEY, JSON.stringify(drivers));
     } catch {
-      // Ignore quota errors
+      // Ignore storage quota errors.
     }
   }, [specs, drivers, isElectron]);
 
-  // Ensure selectedNodeId always resolves to an existing node
-  const selectedNode = drivers.find((d) => d.id === selectedNodeId) || drivers[0];
+  // Always resolve `selectedNode` to an active driver entry when available.
+  const selectedNode = useMemo(
+    () => drivers.find((d) => d.id === selectedNodeId) || drivers[0],
+    [drivers, selectedNodeId]
+  );
 
+  /**
+   * Invokes the Electron main process `scan-pc-drivers` IPC handler to enumerate
+   * local WMI drivers and cross-check WUA, MS Update Catalog, and SDIO indexes.
+   */
   const runNativeElectronScan = useCallback(async () => {
     if (!window.electronAPI?.isElectron) return false;
     setIsScanning(true);
     try {
       const data = await window.electronAPI.scanPcDrivers();
       const parsedDrivers = parsePowerShellDriverExport(
-        JSON.stringify(data.drivers || []),
+        Array.isArray(data.drivers) ? data.drivers : [],
         Array.isArray(data.pendingUpdates) ? data.pendingUpdates : [],
         Array.isArray(data.catalogMatches) ? data.catalogMatches : [],
         data.sdioMatchesByDeviceKey || {},
@@ -158,6 +206,10 @@ export default function App() {
     }
   }, []);
 
+  /**
+   * Checks for new SDIO DriverPack indexes via HTTPS WebSeed in the background,
+   * triggering a fresh scan only if newer index files were downloaded.
+   */
   const runAutoSdioCheck = useCallback(async () => {
     if (!window.electronAPI?.isElectron || !window.electronAPI?.autoCheckSdio) return;
     setIsCheckingSdio(true);
@@ -173,13 +225,13 @@ export default function App() {
         await runNativeElectronScan();
       }
     } catch {
-      // Non-fatal if offline or tracker unreachable
+      // Non-fatal if offline or upstream mirror is unreachable.
     } finally {
       setIsCheckingSdio(false);
     }
   }, [runNativeElectronScan]);
 
-  // Auto-probe native WMI + WUA + Catalog, and automatically check for new SDIO packs on load
+  // On Electron startup: scan hardware immediately, then auto-sync SDIO indexes.
   useEffect(() => {
     if (!isElectron) return;
     let cancelled = false;
@@ -214,16 +266,13 @@ export default function App() {
           return;
         }
       } catch {
-        // Fallback to browser hardware probe
+        // Fall back to browser hardware probe when local agent scan fails.
       }
     }
 
     window.setTimeout(() => {
       const probed = detectBrowserHardware();
-      setSpecs((prev) => ({
-        ...prev,
-        ...probed,
-      }));
+      setSpecs((prev) => ({ ...prev, ...probed }));
       setIsScanning(false);
     }, 650);
   };
@@ -234,21 +283,32 @@ export default function App() {
     );
   };
 
+  /**
+   * Executes the multi-phase elevated driver installation pipeline for one or more
+   * selected driver nodes and streams live step/node progress into the console drawer.
+   */
   const startExecutionPipeline = async (targetNodes: DriverItem[]) => {
     if (targetNodes.length === 0) return;
 
-    const queue: ExecutionNodeProgress[] = targetNodes.map((n) => ({
-      id: n.id,
-      name: n.name,
-      busLane: n.busLane,
-      infFile: n.infFile,
-      wuaUpdateId: n.wuaUpdateId || n.catalogUpdateId || (n.installSource === 'sdio_pack' ? n.id : undefined),
-      status: 'pending',
-      downloadUrl: n.downloadUrl,
-      wingetCommand: n.wingetCommand,
+    // Resolve authoritative install target once per node so queue, IPC, progress,
+    // and post-install SHA-256 overrides all use the exact same `updateId`.
+    const resolvedPairs = targetNodes.map((node) => ({
+      node,
+      target: resolveDriverInstallTarget(node),
     }));
 
-    // Honest Browser Sandbox check: NEVER fake driver patching in a web browser
+    const queue: ExecutionNodeProgress[] = resolvedPairs.map(({ node, target }) => ({
+      id: node.id,
+      name: node.name,
+      busLane: node.busLane,
+      infFile: node.infFile,
+      wuaUpdateId: target?.updateId,
+      status: 'pending',
+      downloadUrl: node.downloadUrl,
+      wingetCommand: node.wingetCommand,
+    }));
+
+    // Honest Browser Sandbox check: never simulate driver patching in a web browser.
     if (!isElectron || !window.electronAPI?.installWindowsDrivers) {
       setPipeline({
         active: true,
@@ -274,33 +334,9 @@ export default function App() {
       return;
     }
 
-    const installTargets: InstallTargetSpec[] = [];
-    targetNodes.forEach((n) => {
-      if (n.installSource === 'sdio_pack' && n.sdioBestMatch) {
-        installTargets.push({
-          id: n.id,
-          name: n.name,
-          source: 'sdio_pack',
-          updateId: n.id,
-          packName: n.sdioBestMatch.packName,
-          infPath: n.sdioBestMatch.infPath,
-        });
-      } else if (n.wuaUpdateId) {
-        installTargets.push({
-          id: n.id,
-          name: n.name,
-          source: 'windows_update',
-          updateId: n.wuaUpdateId,
-        });
-      } else if (n.catalogUpdateId) {
-        installTargets.push({
-          id: n.id,
-          name: n.name,
-          source: 'ms_catalog',
-          updateId: n.catalogUpdateId,
-        });
-      }
-    });
+    const installTargets: InstallTargetSpec[] = resolvedPairs
+      .map((pair) => pair.target)
+      .filter((t): t is InstallTargetSpec => t !== null);
 
     if (installTargets.length === 0) {
       setPipeline({
@@ -333,9 +369,7 @@ export default function App() {
       stepSha256: 'pending',
       step3Pnputil: 'pending',
       nodes: queue,
-      logs: [
-        'Requesting Windows Administrator (UAC) elevation...',
-      ],
+      logs: ['Requesting Windows Administrator (UAC) elevation...'],
     });
 
     const unsubscribe = window.electronAPI.onPatchProgress((evt: PatchProgressEvent) => {
@@ -456,7 +490,7 @@ export default function App() {
             : [...prev.logs, result.error || 'Operation finished.'],
       }));
 
-      // Persist observed SHA-256 verification / mismatch status onto driver entries
+      // Persist observed SHA-256 verification / mismatch status onto driver entries.
       const hashOverrideByUpdateId = new Map<
         string,
         { hashStatus: 'verified' | 'mismatch'; sha256?: string; reason?: string }
@@ -481,7 +515,7 @@ export default function App() {
 
       const applyHashOverrides = (list: DriverItem[]) =>
         list.map((d) => {
-          const matchKey = d.wuaUpdateId || d.catalogUpdateId || (d.installSource === 'sdio_pack' ? d.id : '');
+          const matchKey = resolveDriverInstallTarget(d)?.updateId || '';
           const ov = matchKey ? hashOverrideByUpdateId.get(matchKey) : undefined;
           if (!ov) return d;
           return {
@@ -496,7 +530,7 @@ export default function App() {
         setDrivers((prev) => applyHashOverrides(prev));
       }
 
-      // Re-scan actual Windows WMI + WUA state if any driver succeeded, while preserving any mismatch flags on unpatched drivers
+      // Re-scan real WMI/WUA state after any install succeeds, preserving mismatch flags on failures.
       if (result.results.some((r) => r.status === 'done' || r.status === 'reboot_required')) {
         await runNativeElectronScan();
         if (hashOverrideByUpdateId.size > 0) {
@@ -518,11 +552,12 @@ export default function App() {
     }
   };
 
+  /** Opens a native file dialog to install an extracted `.inf` via elevated `pnputil.exe`. */
   const handleInstallLocalInf = async () => {
     if (!isElectron || !window.electronAPI?.installLocalInf) return;
     const res = await window.electronAPI.installLocalInf();
     if (res.canceledByUser && !res.infPath) {
-      return; // User closed file picker
+      return; // User closed file picker without selecting an INF.
     }
 
     const fileName = res.infPath ? res.infPath.split(/[/\\]/).pop() || 'driver.inf' : 'driver.inf';
@@ -560,11 +595,50 @@ export default function App() {
     }
   };
 
-  const outdatedNodes = drivers.filter((d) => d.severity !== 'up_to_date');
-  const stagedNodes = outdatedNodes.filter((d) => d.staged);
+  const outdatedNodes = useMemo(
+    () => drivers.filter((d) => d.severity !== 'up_to_date'),
+    [drivers]
+  );
 
+  const stagedNodes = useMemo(
+    () => outdatedNodes.filter((d) => d.staged),
+    [outdatedNodes]
+  );
+
+  /**
+   * Batch-patches staged drivers while refusing to silently execute any driver
+   * previously flagged with a cryptographic SHA-256 mismatch.
+   */
   const handlePatchAll = () => {
-    startExecutionPipeline(stagedNodes);
+    const safeStaged = stagedNodes.filter((d) => d.hashStatus !== 'mismatch');
+    if (safeStaged.length === 0 && stagedNodes.length > 0) {
+      setSelectedNodeId(stagedNodes[0].id);
+      setPipeline({
+        active: true,
+        completed: true,
+        step1Restore: 'skipped',
+        step2Catalog: 'failed',
+        stepSha256: 'failed',
+        step3Pnputil: 'failed',
+        nodes: stagedNodes.map((n) => ({
+          id: n.id,
+          name: n.name,
+          busLane: n.busLane,
+          infFile: n.infFile,
+          status: 'failed',
+          downloadUrl: n.downloadUrl,
+          errorMessage: 'Blocked: SHA-256 mismatch detected — review risk individually in Driver Details.',
+        })),
+        logs: [
+          'Batch patch halted: one or more staged drivers have a recorded SHA-256 hash mismatch.',
+          'Inspect each mismatched driver individually in Driver Details before proceeding.',
+        ],
+        error:
+          'Batch patch blocked because all staged driver(s) have a SHA-256 mismatch. Review them individually in the inspector.',
+      });
+      return;
+    }
+    startExecutionPipeline(safeStaged);
   };
 
   const handlePatchSingle = (nodeId: string) => {
@@ -594,7 +668,7 @@ export default function App() {
   const handleToggleShowUpToDate = (show: boolean) => {
     setShowUpToDate(show);
     if (!show && selectedNode && selectedNode.severity === 'up_to_date' && !keepVisibleIds.has(selectedNode.id)) {
-      const firstOutdated = drivers.find((d) => d.severity !== 'up_to_date');
+      const firstOutdated = outdatedNodes[0];
       if (firstOutdated) {
         setSelectedNodeId(firstOutdated.id);
       }
@@ -667,33 +741,7 @@ export default function App() {
         {/* Right Pane: Fixed CAD Driver Inspector Drawer / Live Execution Console (35% width) */}
         {(selectedNode || pipeline.active) && (
           <NodeInspectorDrawer
-            node={
-              selectedNode ||
-              drivers[0] || {
-                id: 'placeholder',
-                name: 'Scanning Hardware...',
-                busLane: 'WMI · WUA · SDIO',
-                category: 'system',
-                manufacturer: 'Windows',
-                hardwareId: 'Pending WMI enumeration',
-                infFile: 'pending.inf',
-                sha256: '—',
-                installedVersion: '—',
-                shortInstalledVersion: '—',
-                installedDate: '—',
-                latestVersion: '—',
-                shortLatestVersion: '—',
-                latestDate: '—',
-                severity: 'up_to_date',
-                staged: false,
-                whqlCertified: true,
-                fileSize: '—',
-                releaseType: 'WHQL Certified',
-                releaseNotes: ['Querying local Windows Driver Store, Windows Update Agent, and SDIO indexes...'],
-                downloadUrl: '',
-                microsoftCatalogUrl: '',
-              }
-            }
+            node={selectedNode || drivers[0] || SCANNING_PLACEHOLDER_NODE}
             allDrivers={drivers}
             isElectron={isElectron}
             expertMode={expertMode}
