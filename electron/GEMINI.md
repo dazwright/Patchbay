@@ -1,0 +1,18 @@
+---
+description: Core Electron and Windows native backend guidelines for PatchBay.
+---
+
+# Core Backend Rules (`electron/`)
+
+- All Electron main/preload/helper files use **CommonJS (`.cjs`)** because `package.json` sets `"type": "module"`.
+- **Integrity & Security First**:
+  - Never bypass or weaken SHA-256 integrity checks or Authenticode signature validation before invoking `pnputil.exe`.
+  - Validate archive magic headers (`.zip` `PK`, `.7z` `37 7A BC AF 27 1C`) and expected byte sizes on downloaded SDIO files.
+  - Prefer SDIO's official HTTPS WebSeed (`SDIO_Update.torrent`) over BitTorrent P2P so restricted networks work without P2P traffic.
+- **Honest Execution**:
+  - Never simulate or report a successful driver patch when an elevated command, download, or `pnputil.exe` step failed or was canceled by UAC.
+  - Launch UAC-elevated Windows binaries via PowerShell `Start-Process` (with `shell.openPath` fallback) rather than raw `child_process.spawn()`.
+- **IPC Contract Discipline**:
+  - Whenever adding, renaming, or changing an `ipcMain.handle` channel or return shape in `main.cjs`, update `electron/preload.cjs` and `src/types/electron.d.ts` in the same change.
+- **Testability**:
+  - Keep pure logic (version comparison, HWID normalization, bencode decoding, manifest hashing) exported or cleanly factored so `tests/core/` can test it without booting Electron.
