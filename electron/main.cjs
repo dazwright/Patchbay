@@ -49,7 +49,7 @@ let mainWindow = null;
 /**
  * Safely forwards an IPC event from the main process to the active BrowserWindow.
  *
- * @param {'patch-progress' | 'sdio-progress'} channel
+ * @param {'patch-progress' | 'sdio-progress' | 'disk-progress'} channel
  * @param {object} payload
  */
 function emitRendererEvent(channel, payload) {
@@ -1532,3 +1532,60 @@ ipcMain.handle('run-winget-upgrade', async (_event, command) => {
   }).unref();
   return true;
 });
+
+// ---------------------------------------------------------------------------
+// IPC Handlers: Section 2 (Driver Health) & Section 3 (Disk Usage) Stubs
+// Implemented in Phase 1 (`electron/driverHealth.cjs`) & Phase 2 (`electron/diskCleaner.cjs`).
+// ---------------------------------------------------------------------------
+
+ipcMain.handle('scan-driver-health', async (_event, opts = {}) => {
+  const lookbackDays =
+    typeof opts?.lookbackDays === 'number' && opts.lookbackDays > 0 ? opts.lookbackDays : 30;
+  return {
+    scannedAt: new Date().toISOString(),
+    lookbackDays,
+    status: 'not_implemented',
+    warnings: ['Driver Health engine (electron/driverHealth.cjs) is scheduled for Phase 1.'],
+    summary: {
+      stabilityScore: 100,
+      status: 'healthy',
+      faultingDeviceCount: 0,
+      crashEventCount: 0,
+      tdrResetCount: 0,
+      minidumpCount: 0,
+      scoreDeductions: [],
+    },
+    faultingDevices: [],
+    crashEvents: [],
+    minidumps: [],
+  };
+});
+
+ipcMain.handle('restart-pnp-device', async (_event, deviceId) => ({
+  success: false,
+  deviceId: typeof deviceId === 'string' ? deviceId : '',
+  message: 'Device restart handler is not yet implemented.',
+  error: 'NOT_IMPLEMENTED',
+}));
+
+ipcMain.handle('scan-disk-usage', async () => ({
+  scannedAt: new Date().toISOString(),
+  status: 'not_implemented',
+  volumes: [],
+  categories: [],
+  totalReclaimableBytes: 0,
+  warnings: ['Disk Cleaner engine (electron/diskCleaner.cjs) is scheduled for Phase 2.'],
+}));
+
+ipcMain.handle('analyze-folder-usage', async () => null);
+
+ipcMain.handle('run-disk-cleanup', async (_event, request = {}) => ({
+  success: false,
+  dryRun: Boolean(request?.dryRun),
+  totalBytesFreed: 0,
+  totalItemsRemoved: 0,
+  totalSkippedLocked: 0,
+  outcomes: [],
+  logs: ['Disk cleanup engine (electron/diskCleaner.cjs) is scheduled for Phase 2.'],
+  error: 'NOT_IMPLEMENTED',
+}));

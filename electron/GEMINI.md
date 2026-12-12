@@ -15,4 +15,7 @@ description: Core Electron and Windows native backend guidelines for PatchBay.
 - **IPC Contract Discipline**:
   - Whenever adding, renaming, or changing an `ipcMain.handle` channel or return shape in `main.cjs`, update `electron/preload.cjs` and `src/types/electron.d.ts` in the same change.
 - **Testability**:
-  - Keep pure logic (version comparison, HWID normalization, bencode decoding, manifest hashing) exported or cleanly factored so `tests/core/` can test it without booting Electron.
+  - Keep pure logic (version comparison, HWID normalization, bencode decoding, manifest hashing, event-log parsing, stability scoring, allowlist validation) exported or cleanly factored so `tests/core/` can test it without booting Electron.
+- **Section 2 (Driver Health) & Section 3 (Disk Cleaner) Safety Guardrails**:
+  - **Driver Health (`electron/driverHealth.cjs`)**: Keep health scans strictly read-only and non-elevated; degrade gracefully if Event Log channels or `C:\Windows\Minidump` return access denied.
+  - **Disk Cleaner (`electron/diskCleaner.cjs`)**: Never accept raw filesystem deletion paths from the renderer. Map allowlisted `CleanupCategoryId` values inside the main process, resolve canonical paths, reject symlinks/reparse points/`..` traversal and protected OS/user directories, never run `pnputil /delete-driver /force` or remove active `.inf` packages, and report locked files honestly under `skippedLocked`.
