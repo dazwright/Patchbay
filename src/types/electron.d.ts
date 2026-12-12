@@ -5,6 +5,15 @@
  * (verified automatically by `tests/core/sdio.test.ts`).
  */
 
+import type { DriverHealthScanPayload, RestartDeviceResult } from './health';
+import type {
+  DiskCleanupRequest,
+  DiskCleanupResult,
+  DiskProgressEvent,
+  DiskScanPayload,
+  FolderUsageNode,
+} from './disk';
+
 /** Pending driver update entry returned by the Windows Update Agent (WUA) COM API. */
 export interface WuaPendingDriverUpdate {
   UpdateID: string;
@@ -195,6 +204,15 @@ export interface ElectronAPI {
   openDeviceManager: () => Promise<boolean>;
   openSystemProtection: () => Promise<boolean>;
   runWingetUpgrade: (command: string) => Promise<boolean>;
+  scanDriverHealth: (opts?: { lookbackDays?: number }) => Promise<DriverHealthScanPayload>;
+  restartPnpDevice: (deviceId: string) => Promise<RestartDeviceResult>;
+  scanDiskUsage: () => Promise<DiskScanPayload>;
+  analyzeFolderUsage: (
+    rootPath: string,
+    opts?: { maxDepth?: number }
+  ) => Promise<FolderUsageNode | null>;
+  runDiskCleanup: (request: DiskCleanupRequest) => Promise<DiskCleanupResult>;
+  onDiskProgress: (cb: (event: DiskProgressEvent) => void) => () => void;
 }
 
 declare global {
