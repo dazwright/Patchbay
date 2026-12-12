@@ -47,118 +47,118 @@ const MAX_CRASH_EVENTS = 200;
 const CM_ERROR_CATALOG = {
   1: {
     severity: 'degraded',
-    errorSummary: 'Device is not configured correctly (Code 1).',
-    remediationHint: 'Reinstall or update the driver package from Section 01 (Driver Updates).',
+    errorSummary: "This device isn't set up properly (Code 1).",
+    remediationHint: 'Try reinstalling or updating this driver from the Drivers tab.',
   },
   3: {
     severity: 'degraded',
-    errorSummary: 'Driver for this device might be corrupted or system is low on memory (Code 3).',
-    remediationHint: 'Reboot Windows or reinstall the device driver package.',
+    errorSummary: 'The driver for this device may be damaged, or your PC is low on memory (Code 3).',
+    remediationHint: 'Restart your computer, or reinstall the driver from the Drivers tab.',
   },
   10: {
     severity: 'critical',
-    errorSummary: 'This device cannot start (Code 10).',
-    remediationHint: 'Try restarting the device, updating to a newer WHQL driver, or rolling back a recent change.',
+    errorSummary: "This device couldn't start (Code 10).",
+    remediationHint: 'Try restarting the device, installing a newer driver update, or undoing a recent change.',
   },
   12: {
     severity: 'critical',
-    errorSummary: 'Device cannot find enough free system resources to use (Code 12).',
-    remediationHint: 'Update motherboard chipset/BIOS firmware and check for conflicting PCIe devices.',
+    errorSummary: "This device doesn't have enough system resources to run (Code 12).",
+    remediationHint: 'Try updating your motherboard drivers or disconnecting another device that may be conflicting.',
   },
   14: {
     severity: 'degraded',
-    errorSummary: 'Device cannot work properly until you restart your computer (Code 14).',
-    remediationHint: 'Reboot Windows to finish applying pending driver changes.',
+    errorSummary: 'This device needs a PC restart before it can work properly (Code 14).',
+    remediationHint: 'Restart your computer to finish applying pending driver changes.',
   },
   18: {
     severity: 'critical',
-    errorSummary: 'Reinstall the drivers for this device (Code 18).',
-    remediationHint: 'Install a clean verified driver revision from Section 01 or Device Manager.',
+    errorSummary: 'The driver for this device needs to be reinstalled (Code 18).',
+    remediationHint: 'Install a fresh driver update from the Drivers tab or Device Manager.',
   },
   19: {
     severity: 'critical',
-    errorSummary: 'Windows cannot start this hardware device because its registry configuration is incomplete or damaged (Code 19).',
-    remediationHint: 'Roll back the driver or restore Windows using a System Restore checkpoint.',
+    errorSummary: "Windows couldn't start this device because its settings are incomplete or damaged (Code 19).",
+    remediationHint: 'Try restoring the previous driver version or using a Windows System Restore point.',
   },
   21: {
     severity: 'degraded',
-    errorSummary: 'Windows is removing this device (Code 21).',
-    remediationHint: 'Wait a few seconds and rescan, or reboot Windows to complete removal.',
+    errorSummary: 'Windows is currently removing this device (Code 21).',
+    remediationHint: 'Wait a few seconds and scan again, or restart your computer.',
   },
   22: {
     severity: 'degraded',
     errorSummary: 'This device is disabled (Code 22).',
-    remediationHint: 'Re-enable the device in Device Manager if it was not disabled intentionally.',
+    remediationHint: "Re-enable the device in Device Manager if you didn't turn it off on purpose.",
   },
   24: {
     severity: 'degraded',
-    errorSummary: 'This device is not present, is not working properly, or does not have all its drivers installed (Code 24).',
-    remediationHint: 'Verify physical cable or PCIe seating and check Section 01 for missing drivers.',
+    errorSummary: "This device isn't connected, isn't working properly, or is missing its drivers (Code 24).",
+    remediationHint: 'Check that the cable or hardware is plugged in firmly, and check the Drivers tab for updates.',
   },
   28: {
     severity: 'critical',
     errorSummary: 'The drivers for this device are not installed (Code 28).',
-    remediationHint: 'Install the matching driver from Section 01 (Windows Update, MS Catalog, or SDIO).',
+    remediationHint: 'Check the Drivers tab to install a matching driver for this device.',
   },
   29: {
     severity: 'degraded',
-    errorSummary: 'Device is disabled because system firmware did not give it the required resources (Code 29).',
-    remediationHint: 'Enable the controller in UEFI/BIOS settings or update system firmware.',
+    errorSummary: "This device is turned off in your computer's startup settings (Code 29).",
+    remediationHint: "Enable the device in your computer's BIOS/startup settings, or check for a firmware update.",
   },
   31: {
     severity: 'critical',
-    errorSummary: 'This device is not working properly because Windows cannot load the drivers required for it (Code 31).',
-    remediationHint: 'Update or reinstall the driver package, or roll back if it started after a recent update.',
+    errorSummary: "Windows couldn't load the drivers needed for this device (Code 31).",
+    remediationHint: 'Update or reinstall the driver, or restore the previous version if this started after an update.',
   },
   32: {
     severity: 'critical',
-    errorSummary: 'A driver (service) for this device has been disabled (Code 32).',
-    remediationHint: 'Reinstall the driver package to restore its kernel service startup configuration.',
+    errorSummary: 'The driver service for this device has been disabled (Code 32).',
+    remediationHint: 'Reinstall the driver to restore its normal startup settings.',
   },
   37: {
     severity: 'critical',
-    errorSummary: 'Windows cannot initialize the device driver for this hardware (Code 37).',
-    remediationHint: 'Restart the device or install a clean WHQL-signed driver package.',
+    errorSummary: "Windows couldn't start the driver for this device (Code 37).",
+    remediationHint: 'Try restarting the device or installing a fresh verified driver update.',
   },
   38: {
     severity: 'degraded',
-    errorSummary: 'Windows cannot load the device driver because a previous instance is still in memory (Code 38).',
-    remediationHint: 'Reboot Windows so the previous kernel driver instance can unload cleanly.',
+    errorSummary: "Windows couldn't load the new driver because a previous copy is still in memory (Code 38).",
+    remediationHint: 'Restart your computer so the older driver can close cleanly.',
   },
   39: {
     severity: 'critical',
-    errorSummary: 'Windows cannot load the device driver; the driver may be corrupted or missing (Code 39).',
-    remediationHint: 'Reinstall the driver package or run sfc /scannow to repair corrupted system files.',
+    errorSummary: "Windows couldn't load this driver because it may be missing or damaged (Code 39).",
+    remediationHint: 'Reinstall the driver, or run Windows System File Checker to repair damaged system files.',
   },
   41: {
     severity: 'critical',
-    errorSummary: 'Windows successfully loaded the device driver but cannot find the hardware device (Code 41).',
-    remediationHint: 'Inspect the physical hardware connection and reinstall the driver package.',
+    errorSummary: "Windows loaded the driver, but couldn't find the hardware device (Code 41).",
+    remediationHint: 'Check the physical hardware connection and reinstall the driver.',
   },
   43: {
     severity: 'critical',
-    errorSummary: 'Windows has stopped this device because it has reported problems (Code 43).',
-    remediationHint: 'Restart the device, perform a clean WHQL driver reinstall, or inspect GPU/USB power delivery.',
+    errorSummary: 'Windows stopped this device because it reported a problem (Code 43).',
+    remediationHint: 'Try restarting the device, reinstalling its driver, or checking its power or USB connection.',
   },
   45: {
     severity: 'degraded',
-    errorSummary: 'Currently, this hardware device is not connected to the computer (Code 45).',
-    remediationHint: 'Reconnect the hardware device if needed, or ignore if it is an unplugged peripheral.',
+    errorSummary: "This device isn't currently connected to your computer (Code 45).",
+    remediationHint: 'Reconnect the device if you need it, or ignore this if you unplugged it on purpose.',
   },
   47: {
     severity: 'degraded',
-    errorSummary: 'Windows cannot use this hardware device because it has been prepared for safe removal (Code 47).',
-    remediationHint: 'Unplug and reconnect the device, or restart Windows to re-initialize it.',
+    errorSummary: 'This device has been prepared for safe removal (Code 47).',
+    remediationHint: 'Unplug and reconnect the device, or restart your computer to use it again.',
   },
   48: {
     severity: 'critical',
-    errorSummary: 'The software for this device has been blocked from starting because it is known to have problems with Windows (Code 48).',
-    remediationHint: 'Install a newer Windows-compatible WHQL driver package from Section 01.',
+    errorSummary: 'Windows blocked this driver because it is known to cause problems (Code 48).',
+    remediationHint: 'Install a newer Windows-compatible driver from the Drivers tab.',
   },
   52: {
     severity: 'critical',
-    errorSummary: 'Windows cannot verify the digital signature for the drivers required for this device (Code 52).',
-    remediationHint: 'Install an Authenticode/WHQL-signed driver package from Section 01.',
+    errorSummary: "Windows couldn't verify the digital signature for this driver (Code 52).",
+    remediationHint: 'Install an officially signed driver update from the Drivers tab.',
   },
 };
 
@@ -188,7 +188,7 @@ function describeConfigManagerError(errorCode) {
     return {
       severity: 'healthy',
       errorSummary: 'Device is working properly (Code 0).',
-      remediationHint: 'No remediation required.',
+      remediationHint: 'No action needed.',
     };
   }
   const known = CM_ERROR_CATALOG[code];
@@ -197,8 +197,8 @@ function describeConfigManagerError(errorCode) {
   }
   return {
     severity: 'degraded',
-    errorSummary: `Windows reported Plug-and-Play error code ${code}.`,
-    remediationHint: 'Inspect the device in Device Manager and check Section 01 for a verified driver update.',
+    errorSummary: `Windows reported a hardware error (Code ${code}).`,
+    remediationHint: 'Open Device Manager for more details or check the Drivers tab for an update.',
   };
 }
 
@@ -452,8 +452,8 @@ function classifyCrashEvent(rawEvent) {
       source: 'display_tdr',
       level: 'warning',
       summary: driver
-        ? `Display driver ${driver} stopped responding and recovered (TDR reset).`
-        : compactEventSummary(message, 'Display driver stopped responding and recovered (TDR reset).'),
+        ? `Graphics driver ${driver} froze briefly and recovered.`
+        : compactEventSummary(message, 'Graphics driver froze briefly and recovered.'),
     };
   }
 
@@ -468,8 +468,8 @@ function classifyCrashEvent(rawEvent) {
       source: 'bugcheck',
       level: 'critical',
       summary: codeMatch
-        ? `System rebooted after a kernel BugCheck (${codeMatch[1]}).`
-        : compactEventSummary(message, 'System rebooted after a Windows kernel BugCheck (BSOD).'),
+        ? `Your PC restarted after a Blue Screen crash (${codeMatch[1]}).`
+        : compactEventSummary(message, 'Your PC restarted after a Blue Screen crash.'),
     };
   }
 
@@ -479,7 +479,7 @@ function classifyCrashEvent(rawEvent) {
       relevant: true,
       source: 'kernel_power',
       level: 'critical',
-      summary: 'System rebooted without cleanly shutting down first (Kernel-Power 41).',
+      summary: 'Your PC restarted unexpectedly without shutting down cleanly.',
     };
   }
 
@@ -492,8 +492,8 @@ function classifyCrashEvent(rawEvent) {
       source: 'kernel_pnp',
       level,
       summary: driver
-        ? `Kernel-PnP event ${eventId} reported a driver load/start issue for ${driver}.`
-        : compactEventSummary(message, `Kernel-PnP reported a device driver failure (Event ${eventId}).`),
+        ? `Windows had trouble starting a driver (${driver}).`
+        : compactEventSummary(message, 'Windows had trouble starting a device driver.'),
     };
   }
 
@@ -506,7 +506,7 @@ function classifyCrashEvent(rawEvent) {
       relevant: true,
       source: 'umdf_crash',
       level: eventId === 10110 || eventId === 10111 ? 'critical' : 'error',
-      summary: compactEventSummary(message, `User-mode driver host crash detected (UMDF Event ${eventId}).`),
+      summary: compactEventSummary(message, 'A device driver crashed and stopped responding.'),
     };
   }
 
@@ -520,8 +520,8 @@ function classifyCrashEvent(rawEvent) {
       summary: compactEventSummary(
         message,
         isFatal
-          ? `Fatal WHEA hardware error recorded (Event ${eventId}).`
-          : `Corrected WHEA hardware/PCIe error recorded (Event ${eventId}).`
+          ? 'Windows recorded a serious hardware error.'
+          : 'Windows detected and corrected a minor hardware error.'
       ),
     };
   }
@@ -536,7 +536,7 @@ function classifyCrashEvent(rawEvent) {
       relevant: true,
       source: 'service_control_manager',
       level: baseLevel === 'info' ? 'error' : baseLevel,
-      summary: compactEventSummary(message, `Driver service failure recorded by Service Control Manager (Event ${eventId}).`),
+      summary: compactEventSummary(message, 'A driver service failed to start.'),
     };
   }
 
@@ -553,7 +553,7 @@ function classifyCrashEvent(rawEvent) {
       relevant: true,
       source: 'reliability',
       level: baseLevel === 'info' ? 'warning' : baseLevel,
-      summary: compactEventSummary(message, 'Driver stability event recorded by Windows Reliability Monitor.'),
+      summary: compactEventSummary(message, 'Windows recorded a driver stability issue.'),
     };
   }
 
@@ -672,13 +672,13 @@ function scanMinidumpDirectory(minidumpDir, opts = {}) {
     if (code === 'EACCES' || code === 'EPERM') {
       return {
         minidumps: [],
-        warning: `Access denied reading ${targetDir} during non-elevated scan; BSOD minidumps could not be inventoried.`,
+        warning: "Couldn't check Blue Screen crash files without administrator access.",
         accessDenied: true,
       };
     }
     return {
       minidumps: [],
-      warning: `Could not inspect ${targetDir}: ${err?.message || 'Unknown filesystem error'}`,
+      warning: `Couldn't read the Windows crash report folder: ${err?.message || 'Unknown error'}`,
       accessDenied: false,
     };
   }
@@ -737,14 +737,14 @@ function computeStabilitySummary({ faultingDevices = [], crashEvents = [], minid
 
   if (criticalFaults > 0) {
     deductions.push({
-      reason: `${criticalFaults} critical Plug-and-Play device fault${criticalFaults === 1 ? '' : 's'}`,
+      reason: `${criticalFaults} device${criticalFaults === 1 ? '' : 's'} with a serious error`,
       points: Math.min(45, criticalFaults * 15),
     });
   }
 
   if (degradedFaults > 0) {
     deductions.push({
-      reason: `${degradedFaults} degraded/disabled Plug-and-Play device${degradedFaults === 1 ? '' : 's'}`,
+      reason: `${degradedFaults} device${degradedFaults === 1 ? '' : 's'} needing attention`,
       points: Math.min(15, degradedFaults * 5),
     });
   }
@@ -753,49 +753,49 @@ function computeStabilitySummary({ faultingDevices = [], crashEvents = [], minid
   const bsodIncidents = Math.max(bugcheckEvents, minidumps.length);
   if (bsodIncidents > 0) {
     deductions.push({
-      reason: `${bsodIncidents} BSOD BugCheck / crash minidump${bsodIncidents === 1 ? '' : 's'}`,
+      reason: `${bsodIncidents} Blue Screen crash${bsodIncidents === 1 ? '' : 'es'}`,
       points: Math.min(45, bsodIncidents * 15),
     });
   }
 
   if (wheaCritical > 0) {
     deductions.push({
-      reason: `${wheaCritical} fatal WHEA hardware error${wheaCritical === 1 ? '' : 's'}`,
+      reason: `${wheaCritical} serious hardware error${wheaCritical === 1 ? '' : 's'}`,
       points: Math.min(36, wheaCritical * 12),
     });
   }
 
   if (kernelPowerEvents > 0) {
     deductions.push({
-      reason: `${kernelPowerEvents} unexpected Kernel-Power 41 crash reboot${kernelPowerEvents === 1 ? '' : 's'}`,
+      reason: `${kernelPowerEvents} unexpected shutdown or restart${kernelPowerEvents === 1 ? '' : 's'}`,
       points: Math.min(24, kernelPowerEvents * 8),
     });
   }
 
   if (tdrResets > 0) {
     deductions.push({
-      reason: `${tdrResets} Display TDR driver reset${tdrResets === 1 ? '' : 's'}`,
+      reason: `${tdrResets} graphics freeze${tdrResets === 1 ? '' : 's'} and recovery`,
       points: Math.min(24, tdrResets * 6),
     });
   }
 
   if (umdfCrashes > 0) {
     deductions.push({
-      reason: `${umdfCrashes} UMDF user-mode driver crash${umdfCrashes === 1 ? '' : 'es'}`,
+      reason: `${umdfCrashes} device driver crash${umdfCrashes === 1 ? '' : 'es'}`,
       points: Math.min(18, umdfCrashes * 6),
     });
   }
 
   if (driverLoadFailures > 0) {
     deductions.push({
-      reason: `${driverLoadFailures} Kernel-PnP / driver service load failure${driverLoadFailures === 1 ? '' : 's'}`,
+      reason: `${driverLoadFailures} driver${driverLoadFailures === 1 ? '' : 's'} failed to start`,
       points: Math.min(16, driverLoadFailures * 4),
     });
   }
 
   if (wheaCorrected > 0) {
     deductions.push({
-      reason: `${wheaCorrected} corrected WHEA hardware warning${wheaCorrected === 1 ? '' : 's'}`,
+      reason: `${wheaCorrected} minor hardware warning${wheaCorrected === 1 ? '' : 's'}`,
       points: Math.min(12, wheaCorrected * 3),
     });
   }
@@ -894,7 +894,7 @@ try {
     }
   }
 } catch {
-  $warnings += "Unable to query Win32_PnPEntity: $($_.Exception.Message)"
+  $warnings += "Couldn't check hardware errors: $($_.Exception.Message)"
 }
 
 function Get-PatchBayEvents([hashtable]$filter, [int]$maxEvents, [string]$channelLabel) {
@@ -918,9 +918,9 @@ function Get-PatchBayEvents([hashtable]$filter, [int]$maxEvents, [string]$channe
     $fqid = [string]$_.FullyQualifiedErrorId
     if (-not ($fqid -match 'NoMatchingEventsFound' -or $msg -match 'No events were found')) {
       if ($fqid -match 'UnauthorizedAccess' -or $msg -match 'Access is denied|UnauthorizedAccess|unauthorized operation|privilege') {
-        $outWarning = "Access denied reading $channelLabel Event Log (non-elevated scan)."
+        $outWarning = "Couldn't read the $channelLabel log without administrator access."
       } else {
-        $outWarning = "Event Log channel $channelLabel unavailable: $msg"
+        $outWarning = "Couldn't read the $channelLabel log: $msg"
       }
     }
   }
@@ -993,7 +993,7 @@ async function scanDriverHealth(opts = {}) {
       scannedAt,
       lookbackDays,
       status: 'unavailable',
-      warnings: ['Driver Health telemetry requires a native Windows host (Win32_PnPEntity & Windows Event Logs).'],
+      warnings: ['PC Health checks only work in the Windows desktop app.'],
       summary: computeStabilitySummary(),
       faultingDevices: [],
       crashEvents: [],
@@ -1016,18 +1016,18 @@ async function scanDriverHealth(opts = {}) {
               { maxBuffer: 32 * 1024 * 1024, windowsHide: true, timeout: 30000 },
               (error, stdout, stderr) => {
                 if (error) {
-                  reject(new Error((stderr || error.message || 'PowerShell health scan failed.').trim()));
+                  reject(new Error((stderr || error.message || 'PC health scan failed.').trim()));
                   return;
                 }
                 const clean = (stdout || '').trim().replace(/^\uFEFF/, '');
                 if (!clean) {
-                  reject(new Error('Windows Driver Health telemetry query returned empty output.'));
+                  reject(new Error('Windows returned no health information.'));
                   return;
                 }
                 try {
                   resolve(JSON.parse(clean));
                 } catch {
-                  reject(new Error('Failed to parse Windows Driver Health telemetry JSON.'));
+                  reject(new Error("Couldn't read the health scan results from Windows."));
                 }
               }
             );
@@ -1041,7 +1041,7 @@ async function scanDriverHealth(opts = {}) {
   try {
     rawPs = await runPs(buildHealthScanPowerShellScript(lookbackDays));
   } catch (err) {
-    const errMsg = err?.message || 'Unable to query Windows Event Logs and PnP devices.';
+    const errMsg = err?.message || "Couldn't check Windows device errors and crash history.";
     warnings.push(errMsg);
     const summary = computeStabilitySummary({ minidumps: minidumpResult.minidumps });
     return {
@@ -1102,7 +1102,7 @@ async function restartPnpDevice(rawDeviceId, opts = {}) {
     return {
       success: false,
       deviceId: fallbackId,
-      message: 'PnP device restart is only supported on native Windows.',
+      message: 'Restarting a device is only supported on Windows.',
       error: 'UNSUPPORTED_PLATFORM',
     };
   }
@@ -1112,7 +1112,7 @@ async function restartPnpDevice(rawDeviceId, opts = {}) {
     return {
       success: false,
       deviceId: fallbackId,
-      message: 'Rejected invalid or unsafe Plug-and-Play device instance ID.',
+      message: 'This device ID is invalid, so the restart was canceled for safety.',
       error: 'INVALID_DEVICE_ID',
     };
   }
@@ -1121,7 +1121,7 @@ async function restartPnpDevice(rawDeviceId, opts = {}) {
     return {
       success: false,
       deviceId: validDeviceId,
-      message: 'Elevated PowerShell runner is unavailable.',
+      message: "Couldn't request Windows administrator permission to restart this device.",
       error: 'ELEVATION_RUNNER_UNAVAILABLE',
     };
   }
@@ -1164,7 +1164,7 @@ exit $code
         success: false,
         deviceId: validDeviceId,
         canceledByUser: true,
-        message: 'Administrator permission (UAC) was declined. Device was not restarted.',
+        message: 'Windows administrator permission was canceled, so the device was not restarted.',
         error: 'UAC_CANCELED',
       };
     }
@@ -1174,21 +1174,21 @@ exit $code
       return {
         success: true,
         deviceId: validDeviceId,
-        message: cleanOutput || `Successfully restarted PnP device ${validDeviceId}.`,
+        message: cleanOutput || 'Device restarted successfully.',
       };
     }
     if (exitCode === 3010) {
       return {
         success: true,
         deviceId: validDeviceId,
-        message: cleanOutput || `Device restart queued for ${validDeviceId}; a system reboot is required.`,
+        message: cleanOutput || 'Device restart is queued — please restart your computer to finish.',
       };
     }
 
     return {
       success: false,
       deviceId: validDeviceId,
-      message: cleanOutput || `pnputil.exe /restart-device exited with code ${exitCode}.`,
+      message: cleanOutput || `Couldn't restart the device (error code ${exitCode}).`,
       error: cleanOutput || `PNPUTIL_EXIT_${exitCode}`,
     };
   } finally {

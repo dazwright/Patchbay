@@ -78,7 +78,7 @@ export async function runLiveAgentScan(): Promise<LiveScanResult> {
       minute: '2-digit',
       second: '2-digit',
     }),
-    importedCustomFile: `Live Windows Agent (${data.hostname || 'Local PC'})`,
+    importedCustomFile: `Windows Helper (${data.hostname || 'This PC'})`,
   };
 
   return { specs, drivers: parsedDrivers };
@@ -94,11 +94,11 @@ export function downloadWindowsInstaller(appUrl: string) {
 
   const batScript = `@echo off
 setlocal enabledelayedexpansion
-title PatchBay Windows Bridge Installer
+title PatchBay Windows Helper Setup
 color 0B
 
 echo ============================================================================
-echo   PatchBay - Local Windows WMI Bridge Installer
+echo   PatchBay - Windows Helper Setup
 echo ============================================================================
 echo.
 echo Target App URL : ${cleanUrl}
@@ -108,7 +108,7 @@ echo.
 set "INSTALL_DIR=%LOCALAPPDATA%\\PatchBay"
 if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 
-echo [1/4] Installing Local Windows Hardware Bridge (PowerShell WMI Agent)...
+echo [1/4] Installing PatchBay Windows Helper...
 (
 echo $ErrorActionPreference = 'SilentlyContinue'
 echo $listener = New-Object System.Net.HttpListener

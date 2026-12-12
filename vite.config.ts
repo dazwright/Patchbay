@@ -20,10 +20,10 @@ export default defineConfig(({ mode }) => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
-          name: 'PatchBay — Hardware Topology & Driver Diagnostic',
+          name: 'PatchBay — PC Driver Updater & Health Check',
           short_name: 'PatchBay',
           description:
-            'Bare-metal Windows hardware schematic, PCIe bus topology scanner, and driver .inf patch utility.',
+            'Easily scan, update, and check the health of your Windows PC drivers.',
           theme_color: '#070D14',
           background_color: '#070D14',
           display: 'standalone',

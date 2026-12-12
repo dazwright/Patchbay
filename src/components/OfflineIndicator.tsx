@@ -15,7 +15,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg border border-amber-500">
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Offline Mode — Cached hardware inventory is active</span>
+      <span>You&apos;re offline — showing your last saved scan. Connect to check for updates.</span>
     </div>
   );
 };

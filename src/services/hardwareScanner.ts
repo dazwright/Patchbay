@@ -95,6 +95,22 @@ export function resolveDriverInstallTarget(node: DriverItem): InstallTargetSpec 
   return null;
 }
 
+/** Returns a plain-English category label for everyday users. */
+export function getPlainCategoryLabel(category: DriverCategory, deviceName = ''): string {
+  const n = deviceName.toLowerCase();
+  if (category === 'display') return 'Graphics';
+  if (category === 'network') {
+    return n.includes('wi-fi') || n.includes('wireless') ? 'Wi-Fi' : 'Ethernet';
+  }
+  if (category === 'chipset') return 'Motherboard';
+  if (category === 'audio') return 'Audio';
+  if (category === 'storage') return n.includes('nvme') ? 'SSD Storage' : 'Storage';
+  if (category === 'bluetooth') return 'Bluetooth';
+  if (n.includes('usb') || n.includes('xhci')) return 'USB';
+  if (n.includes('tpm') || n.includes('security')) return 'Security';
+  return 'System';
+}
+
 /**
  * Probes host runtime hardware capabilities via WebGL & Navigator APIs.
  * Used as fallback telemetry when running the web preview outside Electron.
@@ -140,15 +156,15 @@ export function detectBrowserHardware(): Partial<SystemSpecs> {
   const cores = navigator.hardwareConcurrency || 16;
   const memoryGb = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 32;
 
-  let cpuModel = `AMD Ryzen 7 7800X3D • ${cores}-Thread Host`;
+  let cpuModel = `AMD Ryzen 7 7800X3D (${cores} threads)`;
   if (cores >= 24) {
-    cpuModel = `Intel Core i9-14900K • ${cores}-Thread Host`;
+    cpuModel = `Intel Core i9-14900K (${cores} threads)`;
   } else if (cores === 16) {
-    cpuModel = `AMD Ryzen 7 7800X3D • 16-Thread Host`;
+    cpuModel = 'AMD Ryzen 7 7800X3D (16 threads)';
   } else if (cores === 12) {
-    cpuModel = `AMD Ryzen 5 7600X • 12-Thread Host`;
+    cpuModel = 'AMD Ryzen 5 7600X (12 threads)';
   } else if (cores === 8) {
-    cpuModel = `Intel Core i7-13700 • 8-Thread Host`;
+    cpuModel = 'Intel Core i7-13700 (8 threads)';
   }
 
   return {
@@ -157,10 +173,10 @@ export function detectBrowserHardware(): Partial<SystemSpecs> {
     cpuName: cpuModel,
     cpuCores: cores,
     busClockMhz: '100.0 MHz',
-    systemMemory: `${memoryGb} GB DDR5-6000`,
+    systemMemory: `${memoryGb} GB RAM`,
     gpuName: cleanGpu || 'NVIDIA GeForce RTX 3060',
-    motherboard: 'AM5 X670E PCIe 5.0 Root Complex',
-    biosVersion: 'UEFI AGESA 1.2.0.2',
+    motherboard: 'AM5 X670E Motherboard',
+    biosVersion: 'BIOS 1.2.0.2',
     lastScanDate: new Date().toLocaleTimeString('en-US', {
       hour12: false,
       hour: '2-digit',
@@ -204,9 +220,9 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       releaseType: 'WHQL Certified',
       cveSecurityFixes: ['CVE-2024-21970'],
       releaseNotes: [
-        'Mitigates local privilege escalation in AMD Display Kernel Mode Driver (atikmdag.sys).',
-        'Stabilizes PCIe 4.0 x16 power-state transitions under DirectX 12 compute queues.',
-        'Resolves Vulkan ray-tracing shader compilation stalls.',
+        'Fixes a security vulnerability in the AMD graphics driver.',
+        'Improves stability during heavy gaming and video workloads.',
+        'Reduces stuttering when loading graphics effects in modern games.',
       ],
       downloadUrl: 'https://www.amd.com/en/support/download/drivers.html',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_1002',
@@ -236,9 +252,9 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       releaseType: 'WHQL Certified',
       cveSecurityFixes: ['CVE-2024-21844', 'CVE-2024-23984'],
       releaseNotes: [
-        'Patches improper boundary validation in Intel Graphics kernel memory allocator.',
-        'Improves DirectX 12 frame pacing across 1440p and 4K display outputs.',
-        'Fixes HDMI 2.1 link training retry on wake from Modern Standby.',
+        'Fixes security issues in the Intel graphics driver.',
+        'Delivers smoother frame rates on 1440p and 4K monitors.',
+        'Fixes HDMI monitor reconnect issues when waking from sleep.',
       ],
       downloadUrl: 'https://www.intel.com/content/www/us/en/download/785597/intel-arc-iris-xe-graphics-windows.html',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_8086%20Display',
@@ -268,26 +284,26 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       releaseType: 'Security Hotfix',
       cveSecurityFixes: ['CVE-2024-0090', 'CVE-2024-0126'],
       releaseNotes: [
-        'Resolves out-of-bounds write vulnerability in NVIDIA Windows Kernel Mode Driver (nvlddmkm.sys).',
-        'Fixes G-SYNC frame timing jitter on multi-display DisplayPort 1.4 topologies.',
-        'Updates CUDA 12.7 runtime compatibility and WDDM 3.2 scheduler stability.',
+        'Fixes two security vulnerabilities in the NVIDIA graphics driver.',
+        'Smooths out display stuttering on multi-monitor G-SYNC setups.',
+        'Improves overall graphics stability and compatibility with newer apps and games.',
       ],
       downloadUrl: 'https://www.nvidia.com/Download/index.aspx',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_10DE%26DEV_2504',
       wingetCommand: 'winget upgrade --id Nvidia.GeForceExperience',
-      location: 'PCI Slot 1 (Bus 1, Dev 0, Func 0)',
-      peerLinks: [{ targetId: 'node-audio-hda', label: 'HDMI/DP Audio Sync' }],
+      location: 'Main Graphics Slot',
+      peerLinks: [{ targetId: 'node-audio-hda', label: 'Display Audio' }],
     };
   }
 
   return [
     {
       ...displayDriver,
-      peerLinks: displayDriver.peerLinks || [{ targetId: 'node-audio-hda', label: 'HDMI/DP Audio Sync' }],
+      peerLinks: displayDriver.peerLinks || [{ targetId: 'node-audio-hda', label: 'Display Audio' }],
     },
     {
       id: 'node-smu-am5',
-      name: 'AMD AM5 PSP & SMU Chipset',
+      name: 'AMD AM5 Motherboard Chipset',
       busLane: 'AM5 · SMU BUS',
       category: 'chipset',
       manufacturer: 'Advanced Micro Devices, Inc.',
@@ -307,18 +323,18 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       releaseType: 'Security Hotfix',
       cveSecurityFixes: ['CVE-2024-21925'],
       releaseNotes: [
-        'Updates Platform Security Processor (PSP) mailbox validation against untrusted SMM calls.',
-        'Optimizes 3D V-Cache core-parking scheduler provisioning on Windows 11 24H2.',
-        'Stabilizes SMBus / I2C sensor telemetry polling under heavy PCIe lane traffic.',
+        'Includes an important AMD platform security fix.',
+        'Improves processor performance and power management on Windows 11.',
+        'Improves reliability for motherboard temperature and fan sensors.',
       ],
       downloadUrl: 'https://www.amd.com/en/support/download/drivers.html',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_1022%26DEV_14D8',
       wingetCommand: 'winget install AMD.RyzenChipsetDrivers',
-      location: 'Root Complex · Bus 0, Dev 8',
+      location: 'Motherboard',
     },
     {
       id: 'node-nvme-pcie4',
-      name: 'Samsung 990 PRO NVMe Controller',
+      name: 'Samsung 990 PRO SSD Storage',
       busLane: 'PCIe 4.0 x4 · NVMe',
       category: 'storage',
       manufacturer: 'Samsung Electronics Co., Ltd.',
@@ -337,18 +353,18 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       fileSize: '24.1 MB',
       releaseType: 'WHQL Certified',
       releaseNotes: [
-        'Improves DirectStorage 1.2 bypass I/O queue depth throughput on M.2_1 CPU lanes.',
-        'Fixes controller timeout when waking NVMe namespace from APST D3cold power state.',
-        'Reduces Trim/Deallocate command latency.',
+        'Speeds up game and large file loading on your NVMe SSD.',
+        'Fixes occasional drive pauses when waking your PC from sleep.',
+        'Improves background drive cleanup responsiveness.',
       ],
       downloadUrl: 'https://semiconductor.samsung.com/consumer-storage/support/tools/',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_144D%26DEV_A80A',
-      location: 'M.2_1 CPU Direct (Bus 2, Dev 0)',
-      peerLinks: [{ targetId: 'node-tpm-lpc', label: 'BitLocker Key Attest' }],
+      location: 'Primary SSD Slot',
+      peerLinks: [{ targetId: 'node-tpm-lpc', label: 'Drive Encryption' }],
     },
     {
       id: 'node-wlan-m2',
-      name: 'Intel Wi-Fi 6E AX210 160MHz',
+      name: 'Intel Wi-Fi 6E AX210 Wireless',
       busLane: 'M.2 KEY-E · WLAN',
       category: 'network',
       manufacturer: 'Intel Corporation',
@@ -367,20 +383,20 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       fileSize: '48.2 MB',
       releaseType: 'WHQL Certified',
       releaseNotes: [
-        'Eliminates 6 GHz association drop after resuming from Windows S0ix Modern Standby.',
-        'Fixes WPA3-SAE four-way handshake timeout on Wi-Fi 6E / 7 access points.',
-        'Reduces DPC latency spikes during sustained 160 MHz channel transfers.',
+        'Fixes Wi-Fi dropping after waking your PC from sleep.',
+        'Improves connection reliability with newer Wi-Fi 6E and Wi-Fi 7 routers.',
+        'Reduces lag spikes during large downloads.',
       ],
       downloadUrl: 'https://www.intel.com/content/www/us/en/download/19351/windows-10-and-windows-11-wi-fi-drivers-for-intel-wireless-adapters.html',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_8086%26DEV_2725',
       wingetCommand: 'winget install Intel.DriverAndSupportAssistant',
-      location: 'M.2 Key-E Slot (Bus 4, Dev 0)',
+      location: 'Internal Wireless Card',
       parentId: 'node-smu-am5',
-      peerLinks: [{ targetId: 'node-bt-usb', label: 'M.2 Combo Radio' }],
+      peerLinks: [{ targetId: 'node-bt-usb', label: 'Wi-Fi & Bluetooth' }],
     },
     {
       id: 'node-lan-pcie',
-      name: 'Realtek Gaming 2.5GbE Controller',
+      name: 'Realtek 2.5Gb Ethernet Network',
       busLane: 'PCIe x1 · 2.5GbE',
       category: 'network',
       manufacturer: 'Realtek Semiconductor Corp.',
@@ -399,18 +415,18 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       fileSize: '14.6 MB',
       releaseType: 'WHQL Certified',
       releaseNotes: [
-        'Fixes EEE (Energy-Efficient Ethernet) link-flap drops on 2.5GBASE-T switches.',
-        'Optimizes Receive Side Scaling (RSS) multi-queue CPU core affinity.',
-        'Resolves Wake-on-LAN magic packet failure after Windows Fast Startup.',
+        'Fixes occasional wired internet disconnects on high-speed routers.',
+        'Improves network performance during heavy downloads and streaming.',
+        'Fixes Wake-on-LAN not waking the PC after a shutdown.',
       ],
       downloadUrl: 'https://www.realtek.com/en/component/zoo/category/network-interface-controllers-10-100-1000m-gigabit-ethernet-pci-express-software',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_10EC%26DEV_8125',
-      location: 'Chipset PCIe Lane 3 (Bus 5, Dev 0)',
+      location: 'Motherboard Ethernet',
       parentId: 'node-smu-am5',
     },
     {
       id: 'node-audio-hda',
-      name: 'Realtek ALC4080 HD Audio',
+      name: 'Realtek HD Audio',
       busLane: 'HDAUDIO · CODEC',
       category: 'audio',
       manufacturer: 'Realtek Semiconductor Corp.',
@@ -429,19 +445,19 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       fileSize: '68.9 MB',
       releaseType: 'WHQL Certified',
       releaseNotes: [
-        'Fixes buffer underrun pops when switching ASIO/WASAPI streams between 48 kHz and 192 kHz.',
-        'Reduces Windows Audio Engine DPC interrupt overhead.',
-        'Updates Universal Audio Architecture (UAA) jack impedance detection.',
+        'Fixes audio popping and crackling when switching sound quality settings.',
+        'Improves audio smoothness while gaming or recording.',
+        'Improves headphone and microphone jack detection.',
       ],
       downloadUrl: 'https://www.realtek.com/en/component/zoo/category/pc-audio-codecs-high-definition-audio-codecs-software',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=HDAUDIO%5CFUNC_01%26VEN_10EC',
-      location: 'Azalia HD Audio Bus',
+      location: 'Motherboard Audio',
       parentId: 'node-smu-am5',
-      peerLinks: [{ targetId: 'node-gpu-pcie16', label: 'HDMI/DP Audio Sync' }],
+      peerLinks: [{ targetId: 'node-gpu-pcie16', label: 'Display Audio' }],
     },
     {
       id: 'node-xhci-usb3',
-      name: 'ASMedia USB 3.2 Gen 2x2 xHCI',
+      name: 'ASMedia USB 3.2 Controller',
       busLane: 'xHCI · USB 3.2',
       category: 'system',
       manufacturer: 'ASMedia Technology Inc.',
@@ -460,17 +476,17 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       fileSize: '8.4 MB',
       releaseType: 'WHQL Certified',
       releaseNotes: [
-        'Signed WHQL package matches current catalog revision.',
-        '20 Gbps SuperSpeed+ link training and USB-PD negotiation verified nominal.',
+        'This USB driver is already up to date.',
+        'High-speed USB data transfer and charging are working normally.',
       ],
       downloadUrl: 'https://www.asmedia.com.tw/product',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_1B21%26DEV_3242',
-      location: 'PCIe Root Port 4 (Bus 6, Dev 0)',
+      location: 'Motherboard USB',
       parentId: 'node-smu-am5',
     },
     {
       id: 'node-sata-ahci',
-      name: 'AMD X670E SATA 6Gbps AHCI',
+      name: 'AMD SATA Drive Controller',
       busLane: 'SATA 6G · AHCI',
       category: 'storage',
       manufacturer: 'Advanced Micro Devices, Inc.',
@@ -489,17 +505,17 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       fileSize: '4.8 MB',
       releaseType: 'WHQL Certified',
       releaseNotes: [
-        'Native Command Queuing (NCQ) and hot-plug port state verified current.',
-        'Zero AHCI link reset events recorded across connected SATA ports.',
+        'Your SATA storage driver is up to date.',
+        'Connected drives are operating normally.',
       ],
       downloadUrl: 'https://www.amd.com/en/support/download/drivers.html',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_1022%26DEV_7901',
-      location: 'Chipset SATA Controller (Bus 7, Dev 0)',
+      location: 'Motherboard Storage',
       parentId: 'node-smu-am5',
     },
     {
       id: 'node-tpm-lpc',
-      name: 'AMD PSP fTPM 2.0 Security',
+      name: 'AMD TPM 2.0 Security Chip',
       busLane: 'LPC / SPI · TPM 2.0',
       category: 'system',
       manufacturer: 'Microsoft / AMD Platform',
@@ -518,14 +534,14 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       fileSize: '2.1 MB',
       releaseType: 'OEM Verified',
       releaseNotes: [
-        'TPM 2.0 PCR banks and Windows Measured Boot attestation verified current.',
-        'Linked to NVMe storage controller for hardware-backed BitLocker key sealing.',
+        'Your Windows security chip driver is up to date.',
+        'Works with your SSD to keep BitLocker drive encryption protected.',
       ],
       downloadUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=ACPI%5CMSFT0101',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=ACPI%5CMSFT0101',
-      location: 'LPC / SPI Security Bus',
+      location: 'Motherboard Security',
       parentId: 'node-smu-am5',
-      peerLinks: [{ targetId: 'node-nvme-pcie4', label: 'BitLocker Key Attest' }],
+      peerLinks: [{ targetId: 'node-nvme-pcie4', label: 'Drive Encryption' }],
     },
     {
       id: 'node-bt-usb',
@@ -548,14 +564,14 @@ export function getInitialDrivers(detectedGpuName?: string): DriverItem[] {
       fileSize: '18.7 MB',
       releaseType: 'WHQL Certified',
       releaseNotes: [
-        'LE Audio & A2DP codec link transport matches latest Intel WHQL catalog.',
-        'Enumerated downstream of xHCI USB 3.2 host controller and paired with M.2 Wi-Fi 6E radio.',
+        'Your Bluetooth driver is up to date.',
+        'Supports wireless headphones, speakers, and Bluetooth accessories.',
       ],
       downloadUrl: 'https://www.intel.com/content/www/us/en/download/18649/intel-wireless-bluetooth-drivers-for-windows-10-and-windows-11.html',
       microsoftCatalogUrl: 'https://www.catalog.update.microsoft.com/Search.aspx?q=USB%5CVID_8087%26PID_0032',
-      location: 'Internal USB Header (Port 6)',
+      location: 'Internal USB Port',
       parentId: 'node-xhci-usb3',
-      peerLinks: [{ targetId: 'node-wlan-m2', label: 'M.2 Combo Radio' }],
+      peerLinks: [{ targetId: 'node-wlan-m2', label: 'Wi-Fi & Bluetooth' }],
     },
   ];
 }
@@ -864,8 +880,8 @@ export function parsePowerShellDriverExport(
 
       if (matchedWua) {
         winningSource = 'windows_update';
-        latestVer = extractedWuaVer || 'Windows Update Rev';
-        latestDt = matchedWua.DriverVerDate || 'Catalog Ready';
+        latestVer = extractedWuaVer || 'Windows Update';
+        latestDt = matchedWua.DriverVerDate || 'Ready';
       }
       if (matchedCatalog) {
         if (
@@ -880,7 +896,7 @@ export function parsePowerShellDriverExport(
       if (matchedSdio && matchedSdio.verCmp > 0) {
         if (
           winningSource === 'oem_manual' ||
-          (latestVer !== 'Windows Update Rev' && compareDottedVersionStrings(matchedSdio.version, latestVer) > 0)
+          (latestVer !== 'Windows Update' && compareDottedVersionStrings(matchedSdio.version, latestVer) > 0)
         ) {
           winningSource = 'sdio_pack';
           latestVer = matchedSdio.version;
@@ -906,7 +922,7 @@ export function parsePowerShellDriverExport(
         winningSource === 'windows_update'
           ? extractedWuaVer
             ? shortenVersion(extractedWuaVer)
-            : 'WUA Ready'
+            : 'Update ready'
           : shortenVersion(latestVer);
 
       const cleanSearchQuery = encodeURIComponent(qKey || hardwareId.split('\\')[0] || deviceName);
@@ -921,30 +937,27 @@ export function parsePowerShellDriverExport(
       if (winningSource === 'windows_update' && matchedWua) {
         releaseNotes.push(matchedWua.Title);
         releaseNotes.push(
-          matchedWua.Description || 'Signed driver update offered by Microsoft Windows Update Agent.'
+          matchedWua.Description || 'Official driver update available through Windows Update.'
         );
       } else if (winningSource === 'ms_catalog' && matchedCatalog) {
         releaseNotes.push(matchedCatalog.title);
         releaseNotes.push(
-          `Newer WHQL revision (${matchedCatalog.version}, published ${matchedCatalog.lastUpdated}) found in Microsoft Update Catalog (${matchedCatalog.classification}).`
+          `Newer driver version (${matchedCatalog.version}, released ${matchedCatalog.lastUpdated}) available from Microsoft Update Catalog.`
         );
-        releaseNotes.push(`Target OS Matrix: ${matchedCatalog.products}`);
+        releaseNotes.push(`Compatible with: ${matchedCatalog.products}`);
       } else if (winningSource === 'sdio_pack' && matchedSdio) {
         releaseNotes.push(
-          `Newer driver revision ${matchedSdio.version} (${matchedSdio.date}) matched in SDIO package ${matchedSdio.packName}.`
+          `Newer driver version ${matchedSdio.version} (${matchedSdio.date}) found in the Extra Driver Library.`
         );
         releaseNotes.push(
-          `INF Target: ${matchedSdio.infPath} · Provider: ${matchedSdio.provider || manufacturer} · Match Tier: ${matchedSdio.matchTier.toUpperCase()}.`
+          `Provided by ${matchedSdio.provider || manufacturer}.`
         );
-        if (matchedSdio.catalogFile) {
-          releaseNotes.push(`Digital Signature Catalog: ${matchedSdio.catalogFile}`);
-        }
       } else {
-        releaseNotes.push('Enumerated from local Windows Win32_PnPSignedDriver bus registry.');
+        releaseNotes.push('This device is already running the latest driver we could find.');
         releaseNotes.push(
           expertInfo && expertInfo.candidates.length > 0
-            ? `Cross-checked against ${expertInfo.candidates.length} SDIO DriverPack candidate(s); installed revision is current.`
-            : 'No newer WHQL driver package was found in Windows Update, Microsoft Update Catalog, or SDIO DriverPacks.'
+            ? `Checked ${expertInfo.candidates.length} driver library entry${expertInfo.candidates.length === 1 ? '' : 's'} — your installed version is current.`
+            : 'Checked Windows Update, Microsoft Catalog, and the Extra Driver Library — no newer version was found.'
         );
       }
 
@@ -989,9 +1002,9 @@ export function parsePowerShellDriverExport(
             ? matchedCatalog.size
             : winningSource === 'sdio_pack' && matchedSdio
             ? matchedSdio.packCached
-              ? 'Cached .7z'
-              : 'SDIO WebSeed'
-            : 'Installed INF',
+              ? 'Downloaded (ready)'
+              : 'Online download'
+            : 'Already installed',
         releaseType:
           severity === 'critical'
             ? 'Security Hotfix'
@@ -1002,7 +1015,7 @@ export function parsePowerShellDriverExport(
           winningSource === 'windows_update' &&
           matchedWua &&
           (matchedWua.MsrcSeverity === 'Critical' || matchedWua.MsrcSeverity === 'Important')
-            ? [`MSRC ${matchedWua.MsrcSeverity}`]
+            ? [`Microsoft ${matchedWua.MsrcSeverity} Security Update`]
             : undefined,
         releaseNotes,
         downloadUrl: matchedWua?.SupportUrl || oem.downloadUrl,
@@ -1046,8 +1059,8 @@ export function parsePowerShellDriverExport(
         installedVersion: 'Installed',
         shortInstalledVersion: 'Current',
         installedDate: 'Installed',
-        latestVersion: extractedVer || 'Windows Update Rev',
-        shortLatestVersion: extractedVer ? shortenVersion(extractedVer) : 'WUA Ready',
+        latestVersion: extractedVer || 'Windows Update',
+        shortLatestVersion: extractedVer ? shortenVersion(extractedVer) : 'Update ready',
         latestDate: u.DriverVerDate || 'Pending',
         severity,
         staged: true,
@@ -1056,16 +1069,16 @@ export function parsePowerShellDriverExport(
         releaseType: severity === 'critical' ? 'Security Hotfix' : 'WHQL Certified',
         cveSecurityFixes:
           u.MsrcSeverity === 'Critical' || u.MsrcSeverity === 'Important'
-            ? [`MSRC ${u.MsrcSeverity}`]
+            ? [`Microsoft ${u.MsrcSeverity} Security Update`]
             : undefined,
         releaseNotes: [
           u.Title,
-          u.Description || 'Pending WHQL driver package offered by Microsoft Windows Update Agent.',
+          u.Description || 'Official driver update available through Windows Update.',
         ],
         downloadUrl: u.SupportUrl || oem.downloadUrl,
         microsoftCatalogUrl: `https://www.catalog.update.microsoft.com/Search.aspx?q=${cleanSearchQuery}`,
         wingetCommand: oem.wingetCommand,
-        location: 'Windows Update Agent Queue',
+        location: 'Windows Update',
         wuaUpdateId: u.UpdateID,
         kbArticleIds: u.KBArticleIDs,
         rebootRequired: u.RebootRequired,
@@ -1113,14 +1126,14 @@ export function parsePowerShellDriverExport(
 
       if (drv.category === 'bluetooth') {
         parentId = usbHub?.id !== drv.id ? usbHub?.id || chipsetHub?.id : chipsetHub?.id;
-        if (wlanNode) peerLinks.push({ targetId: wlanNode.id, label: 'Wireless Combo' });
+        if (wlanNode) peerLinks.push({ targetId: wlanNode.id, label: 'Wi-Fi & Bluetooth' });
       } else if (drv.category === 'network' || drv.category === 'audio' || drv.category === 'system') {
         if (chipsetHub && chipsetHub.id !== drv.id) parentId = chipsetHub.id;
         if (drv.category === 'audio' && displayNode) {
-          peerLinks.push({ targetId: displayNode.id, label: 'HDMI/DP Audio' });
+          peerLinks.push({ targetId: displayNode.id, label: 'Display Audio' });
         }
       } else if (drv.category === 'display' && audioNode) {
-        peerLinks.push({ targetId: audioNode.id, label: 'HDMI/DP Audio' });
+        peerLinks.push({ targetId: audioNode.id, label: 'Display Audio' });
       }
 
       return {

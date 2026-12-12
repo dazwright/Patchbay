@@ -282,24 +282,24 @@ async function downloadFileResilient(candidateUrls, destPath, validatorFn, logFn
   if (netFetch) {
     strategies.push({
       label: 'net.fetch',
-      startMsg: (u) => `Fetching via Windows Chromium network stack (${u})...`,
-      failLabel: 'Electron net.fetch',
+      startMsg: () => 'Downloading via standard secure web connection...',
+      failLabel: 'Standard download',
       run: (u) => downloadViaFetch(netFetch, u, destPath),
     });
   }
   if (typeof globalThis.fetch === 'function') {
     strategies.push({
       label: 'fetch',
-      startMsg: (u) => `Retrying via Node fetch (${u})...`,
-      failLabel: 'Node fetch',
+      startMsg: () => 'Retrying download...',
+      failLabel: 'Backup download',
       run: (u) => downloadViaFetch(globalThis.fetch, u, destPath),
     });
   }
   if (process.platform === 'win32') {
     strategies.push({
       label: 'win32',
-      startMsg: (u) => `Retrying via Windows native curl.exe / PowerShell (${u})...`,
-      failLabel: 'Windows native fetch',
+      startMsg: () => 'Retrying with Windows built-in downloader...',
+      failLabel: 'Windows downloader',
       run: (u) => downloadViaWindowsNative(u, destPath),
     });
   }
@@ -391,7 +391,7 @@ function readSettings(app) {
   } catch {
     // Fall back to default settings if file is missing or unreadable.
   }
-  return { expertMode: true };
+  return { expertMode: false, advancedDetails: false };
 }
 
 function saveSettings(app, patch) {
@@ -511,7 +511,7 @@ function configureSdioCfg(sdioDir, expertMode) {
 function getSdioStatus(app) {
   const settings = readSettings(app);
   const { sdioDir, exePath } = discoverSdioDir(app);
-  const expertMode = settings.expertMode !== false;
+  const expertMode = Boolean(settings.advancedDetails);
 
   if (!sdioDir || !exePath) {
     return {
@@ -676,11 +676,11 @@ function getIndexSnapshot(indexesDir) {
  * whose local byte size already matches the upstream manifest.
  */
 async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
-  logFn('Fetching official SDIO DriverPack manifest over HTTPS (no P2P/BitTorrent required)...');
+  logFn('Checking the Extra Driver Library catalog over a secure web connection...');
   const manifest = await fetchSdioWebSeedManifest();
   const indexEntries = manifest.files.filter((f) => /^indexes\/SDIO\/[^/]+\.bin$/i.test(f.relPath));
   if (indexEntries.length === 0) {
-    throw new Error('No DriverPack index (.bin) entries found in SDIO_Update manifest.');
+    throw new Error('No driver catalog files were found in the online list.');
   }
 
   const destIndexDir = path.join(sdioDir, 'indexes', 'SDIO');
@@ -720,14 +720,14 @@ async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
   }
 
   if (toDownload.length === 0) {
-    logFn(`All ${indexEntries.length} SDIO DriverPack indexes are already up to date (${removedOld} obsolete pruned).`);
+    logFn(`All ${indexEntries.length} driver catalogs are already up to date.`);
     return { downloaded: 0, total: indexEntries.length };
   }
 
   if (emitProgress) {
     emitProgress({
       type: 'step',
-      message: `Downloading ${toDownload.length} SDIO DriverPack index(es) via HTTPS WebSeed...`,
+      message: `Downloading ${toDownload.length} updated driver catalog(s)...`,
     });
   }
 
@@ -754,7 +754,7 @@ async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
         fs.renameSync(tmpPath, localPath);
         downloaded++;
         if (downloaded % 15 === 0 || downloaded === toDownload.length) {
-          logFn(`Downloaded ${downloaded}/${toDownload.length} DriverPack index(es) over HTTPS...`);
+          logFn(`Downloaded ${downloaded} of ${toDownload.length} driver catalogs...`);
         }
       } catch (err) {
         try {
@@ -774,7 +774,7 @@ async function syncIndexesViaHttpsWebSeed(sdioDir, emitProgress, logFn) {
   }
 
   logFn(
-    `HTTPS WebSeed sync finished (${downloaded} updated, ${indexEntries.length - toDownload.length} cached, ${indexEntries.length} total indexes).`
+    `Driver library updated (${downloaded} new, ${indexEntries.length} total catalogs ready).`
   );
   return { downloaded, total: indexEntries.length };
 }
@@ -810,7 +810,7 @@ async function downloadDriverPackViaWebSeed(app, packName, fallbackDir, emitProg
   if (emitProgress) {
     emitProgress({
       type: 'log',
-      message: `Downloading ${safePackName} (${sizeMb} MB) via SDIO HTTPS WebSeed (no BitTorrent P2P)...`,
+      message: `Downloading driver package ${safePackName} (${sizeMb} MB)...`,
     });
   }
 
@@ -849,7 +849,7 @@ async function syncSdioIndexes(app, emitProgress) {
   if (emitProgress) {
     emitProgress({
       type: 'step',
-      message: 'Checking for new SDIO DriverPack indexes via HTTPS WebSeed...',
+      message: 'Checking for updated driver library catalogs...',
     });
   }
 
@@ -858,7 +858,7 @@ async function syncSdioIndexes(app, emitProgress) {
     await syncIndexesViaHttpsWebSeed(status.sdioDir, emitProgress, log);
   } catch (err) {
     webseedError = formatNetworkError(err);
-    log(`HTTPS WebSeed sync unavailable (${webseedError}); trying native SDIO engine fallback...`);
+    log(`Standard web download unavailable (${webseedError}); trying backup method...`);
   }
 
   let fallbackLogs = [];
@@ -867,7 +867,7 @@ async function syncSdioIndexes(app, emitProgress) {
     if (emitProgress) {
       emitProgress({
         type: 'step',
-        message: 'Attempting fallback index sync via SDIO native BitTorrent engine...',
+        message: 'Trying backup method to download driver catalogs...',
       });
     }
     const res = await runSdioScript({
@@ -917,7 +917,7 @@ async function syncSdioIndexes(app, emitProgress) {
     logs: [...logs, ...fallbackLogs],
     error:
       finalStatus.indexCount === 0
-        ? `Could not download SDIO DriverPack indexes over HTTPS (${webseedError || 'network unreachable'}) or BitTorrent fallback. Check firewall/TLS access or click "Use Existing SDIO Folder".`
+        ? `Couldn't download the driver library catalogs (${webseedError || 'network unreachable'}). Check your internet connection or choose an existing folder.`
         : undefined,
   };
 }
@@ -952,7 +952,7 @@ async function autoCheckSdioPacks(app, emitProgress) {
         if (emitProgress) {
           emitProgress({
             type: 'step',
-            message: 'SDIO not found locally — downloading official SDIO & DriverPack indexes...',
+            message: 'Setting up the Extra Driver Library for the first time...',
           });
         }
         const setupRes = await setupSdio(app, { syncIndexes: true, emitProgress });
@@ -996,7 +996,7 @@ async function setupSdio(app, { syncIndexes = true, emitProgress }) {
     if (!existing.installed) {
       const zipUrl = await resolveLatestSdioZipUrl();
       const candidateUrls = Array.from(new Set([zipUrl, FALLBACK_SDIO_ZIP]));
-      log(`Downloading official SDIO package (${path.basename(zipUrl)})...`, true);
+      log('Downloading the Extra Driver Library...', true);
 
       const zipPath = path.join(os.tmpdir(), `patchbay-sdio-${Date.now()}.zip`);
       await downloadFileResilient(
@@ -1006,7 +1006,7 @@ async function setupSdio(app, { syncIndexes = true, emitProgress }) {
         (m) => log(m, false)
       );
 
-      log(`Extracting SDIO to ${targetDir}...`, true);
+      log('Unpacking the Extra Driver Library...', true);
       await new Promise((resolve, reject) => {
         const safeZip = zipPath.replace(/'/g, "''");
         const safeDest = targetDir.replace(/'/g, "''");
@@ -1036,8 +1036,8 @@ async function setupSdio(app, { syncIndexes = true, emitProgress }) {
       if (detected.sdioDir) {
         targetDir = detected.sdioDir;
       }
-      saveSettings(app, { sdioDir: targetDir, expertMode: true });
-      configureSdioCfg(targetDir, true);
+      const savedSettings = saveSettings(app, { sdioDir: targetDir });
+      configureSdioCfg(targetDir, Boolean(savedSettings.expertMode));
     }
 
     if (syncIndexes) {
@@ -1051,7 +1051,7 @@ async function setupSdio(app, { syncIndexes = true, emitProgress }) {
     return {
       success: true,
       status: getSdioStatus(app),
-      logs: [...setupLogs, 'SDIO installation verified and Expert Mode enabled in sdio.cfg.'],
+      logs: [...setupLogs, 'Extra Driver Library is ready.'],
     };
   } catch (err) {
     const enriched = err instanceof Error ? err : new Error(formatNetworkError(err));
@@ -1519,7 +1519,7 @@ async function launchSdioExpertGui(app) {
   if (!status.installed || !status.exePath || !status.sdioDir) {
     return {
       success: false,
-      error: 'Snappy Driver Installer Origin executable was not found. Setup or select your SDIO folder first.',
+      error: 'Extra Driver Library app was not found. Set it up or choose its folder first.',
     };
   }
 

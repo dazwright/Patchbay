@@ -1,28 +1,69 @@
 /**
- * @fileoverview Section 2 shell scaffold: Driver Health & Stability Diagnostics.
+ * @fileoverview Section 2 view: Driver Health & Stability Diagnostics.
  *
- * Wired to the locked `src/types/health.ts` + `window.electronAPI.scanDriverHealth`
- * contract in Phase 0; full backend (`electron/driverHealth.cjs`) and interactive
- * matrix UI are built in Phase 1.
+ * Displays live Windows Plug-and-Play device faults, Event Log driver crashes &
+ * TDR resets, read-only BSOD minidump inventory, and a deterministic 0–100
+ * stability index powered by `useDriverHealth` (`electron/driverHealth.cjs`).
  */
 
-import React from 'react';
-import { Activity, AlertTriangle, ArrowLeft, Cpu, FileWarning, ShieldCheck } from 'lucide-react';
-import { SystemSpecs } from '../../types/driver';
+import React, { useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  FileWarning,
+  HardDrive,
+  RotateCw,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
+import type { SystemSpecs } from '../../types/driver';
+import type { DriverHealthController } from '../../hooks/useDriverHealth';
+import { HEALTH_LOOKBACK_OPTIONS } from '../../services/driverHealthService';
+import { StabilityScoreCard } from './StabilityScoreCard';
+import { FaultingDevicesPanel } from './FaultingDevicesPanel';
+import { CrashEventsPanel } from './CrashEventsPanel';
+import { MinidumpsPanel } from './MinidumpsPanel';
+
+type HealthSubTab = 'faults' | 'events' | 'dumps';
 
 interface DriverHealthViewProps {
+  controller: DriverHealthController;
   specs: SystemSpecs;
   driverCount: number;
-  isElectron: boolean;
   onJumpToUpdates: () => void;
+  onJumpToDriver: (driverId: string) => void;
 }
 
 export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
+  controller,
   specs,
   driverCount,
-  isElectron,
   onJumpToUpdates,
+  onJumpToDriver,
 }) => {
+  const {
+    isElectron,
+    lookbackDays,
+    payload,
+    isScanning,
+    scanError,
+    restartingDeviceId,
+    lastRestartResult,
+    runHealthScan,
+    changeLookbackDays,
+    restartDevice,
+    clearRestartResult,
+  } = controller;
+
+  const [activeTab, setActiveTab] = useState<HealthSubTab>('faults');
+
+  const faultingDevices = payload?.faultingDevices ?? [];
+  const crashEvents = payload?.crashEvents ?? [];
+  const minidumps = payload?.minidumps ?? [];
+  const warnings = payload?.warnings ?? [];
+
   const handleOpenDeviceManager = () => {
     if (isElectron && window.electronAPI?.openDeviceManager) {
       window.electronAPI.openDeviceManager();
@@ -30,109 +71,270 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
   };
 
   return (
-    <main className="flex-1 min-h-0 overflow-y-auto cad-grid-bg p-6 lg:p-8">
-      <div className="max-w-5xl mx-auto space-y-6">
-        {/* Header card */}
-        <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-6">
+    <main className="flex-1 min-h-0 overflow-y-auto cad-grid-bg p-5 lg:p-7">
+      <div className="max-w-6xl mx-auto space-y-5">
+        {/* Section Header */}
+        <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold tracking-wider text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
                 <Activity className="w-3.5 h-3.5" />
-                <span>SECTION 02 · DRIVER HEALTH &amp; STABILITY</span>
+                <span>PC Health</span>
               </div>
               <h1 className="text-xl font-bold tracking-tight text-white">
-                Driver Stability &amp; Crash Telemetry
+                PC Stability &amp; Hardware Health
               </h1>
-              <p className="text-sm text-slate-300 max-w-2xl">
-                Monitors Windows Plug-and-Play device fault codes, Display TDR resets, Kernel-PnP
-                load failures, UMDF crashes, WHEA hardware errors, and BSOD minidumps—then
-                cross-links faulting drivers back to Section 01 for patching or rollback.
+              <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+                Checks your PC for hardware errors, driver crashes, graphics freezes, and Blue
+                Screen crashes—and links directly to the driver you need to update or restore.
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Lookback Window Selector */}
+              <div
+                role="group"
+                aria-label="Time range"
+                className="h-9 p-0.5 inline-flex items-center rounded border border-sky-500/25 bg-[#070D14] text-xs"
+              >
+                {HEALTH_LOOKBACK_OPTIONS.map((days) => {
+                  const active = lookbackDays === days;
+                  return (
+                    <button
+                      key={days}
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => changeLookbackDays(days)}
+                      aria-pressed={active}
+                      className={`h-full px-2.5 rounded transition-colors cursor-pointer disabled:opacity-50 ${
+                        active
+                          ? 'bg-[#38BDF8]/20 text-[#38BDF8] font-semibold border border-[#38BDF8]/40'
+                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                      }`}
+                    >
+                      {days} days
+                    </button>
+                  );
+                })}
+              </div>
+
               <button
                 type="button"
-                onClick={onJumpToUpdates}
-                className="h-9 px-3 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white font-mono text-xs font-semibold transition-colors cursor-pointer"
+                disabled={isScanning}
+                onClick={() => void runHealthScan()}
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 disabled:opacity-50 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>DRIVER UPDATES</span>
+                <RotateCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+                <span>{isScanning ? 'Scanning...' : 'Scan Again'}</span>
               </button>
+
               {isElectron && (
                 <button
                   type="button"
                   onClick={handleOpenDeviceManager}
-                  className="h-9 px-3 inline-flex items-center gap-1.5 rounded border border-[#34D399]/40 bg-[#0B1624] hover:border-[#34D399] text-[#34D399] font-mono text-xs font-semibold transition-colors cursor-pointer"
+                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#34D399]/40 bg-[#0B1624] hover:border-[#34D399] text-[#34D399] text-xs font-semibold transition-colors cursor-pointer"
                 >
-                  <span>DEVICE MANAGER</span>
+                  <span>Device Manager</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={onJumpToUpdates}
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Drivers</span>
+              </button>
             </div>
           </div>
 
-          <div className="mt-5 pt-4 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-2 font-mono text-xs text-slate-400 tabular-nums">
+          <div className="mt-4 pt-3 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-slate-400">
             <span>
-              HOST: <strong className="text-slate-100">{specs.osBuild}</strong>
+              System: <strong className="text-slate-100">{specs.osBuild}</strong>
             </span>
             <span>
-              TRACKED DRIVERS: <strong className="text-[#38BDF8]">{driverCount}</strong>
+              Devices checked: <strong className="font-mono text-[#38BDF8] tabular-nums">{driverCount}</strong>
             </span>
             <span>
-              CONTRACT STATUS:{' '}
-              <strong className="text-[#34D399]">IPC LOCKED (PHASE 1 READY)</strong>
+              Mode:{' '}
+              <strong className={isElectron ? 'text-[#34D399]' : 'text-[#FBBF24]'}>
+                {isElectron ? 'Safe read-only scan' : 'Web preview'}
+              </strong>
             </span>
           </div>
         </section>
 
-        {/* Planned Phase 1 Telemetry Modules */}
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 p-5 space-y-2">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[#FBBF24]">
-              <AlertTriangle className="w-4 h-4" />
-              <span>PNP DEVICE FAULTS</span>
+        {/* Warnings / Notices */}
+        {warnings.length > 0 && (
+          <section
+            role="status"
+            className="rounded-lg border border-[#FBBF24]/35 bg-[#FBBF24]/8 px-4 py-3 space-y-1.5"
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#FBBF24]">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>Scan Notes</span>
             </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Detects non-zero <code className="font-mono text-sky-300">ConfigManagerErrorCode</code>{' '}
-              states (Codes 10, 28, 31, 39, 43) via read-only{' '}
-              <code className="font-mono text-sky-300">Win32_PnPEntity</code> inspection.
-            </p>
+            <ul className="list-disc pl-5 text-xs text-slate-300 space-y-1">
+              {warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {/* Fatal Scan Error */}
+        {scanError && (
+          <section
+            role="alert"
+            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center gap-2.5 text-xs text-rose-200"
+          >
+            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{scanError}</span>
+          </section>
+        )}
+
+        {/* Restart Device Feedback Banner */}
+        {lastRestartResult && (
+          <section
+            role="status"
+            className={`rounded-lg border px-4 py-3 flex items-center justify-between gap-3 text-xs ${
+              lastRestartResult.success
+                ? 'border-[#34D399]/40 bg-[#34D399]/10 text-emerald-100'
+                : lastRestartResult.canceledByUser
+                ? 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-amber-100'
+                : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              {lastRestartResult.success ? (
+                <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
+              ) : (
+                <AlertTriangle
+                  className={`w-4 h-4 shrink-0 ${
+                    lastRestartResult.canceledByUser ? 'text-[#FBBF24]' : 'text-rose-400'
+                  }`}
+                />
+              )}
+              <span className="break-words">{lastRestartResult.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={clearRestartResult}
+              aria-label="Dismiss device restart status"
+              className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </section>
+        )}
+
+        {/* Stability Score Gauge, KPIs & Score Breakdown */}
+        <StabilityScoreCard payload={payload} isScanning={isScanning} />
+
+        {/* Sub-Section Health Details */}
+        <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 overflow-hidden">
+          <div
+            role="tablist"
+            aria-label="PC health details"
+            className="flex overflow-x-auto whitespace-nowrap border-b border-sky-500/20 bg-[#070D14]/80 px-3 pt-2 gap-1 text-xs"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'faults'}
+              onClick={() => setActiveTab('faults')}
+              className={`px-3.5 py-2.5 inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+                activeTab === 'faults'
+                  ? 'border-[#38BDF8] text-[#38BDF8] font-semibold bg-[#0A131F]'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Hardware Errors</span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border ${
+                  faultingDevices.length > 0
+                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-400'
+                    : 'border-sky-500/20 bg-[#070D14] text-slate-400'
+                }`}
+              >
+                {faultingDevices.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'events'}
+              onClick={() => setActiveTab('events')}
+              className={`px-3.5 py-2.5 inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+                activeTab === 'events'
+                  ? 'border-[#38BDF8] text-[#38BDF8] font-semibold bg-[#0A131F]'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <FileWarning className="w-3.5 h-3.5" />
+              <span>Recent Crashes</span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border ${
+                  crashEvents.length > 0
+                    ? 'border-[#FBBF24]/40 bg-[#FBBF24]/15 text-[#FBBF24]'
+                    : 'border-sky-500/20 bg-[#070D14] text-slate-400'
+                }`}
+              >
+                {crashEvents.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'dumps'}
+              onClick={() => setActiveTab('dumps')}
+              className={`px-3.5 py-2.5 inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+                activeTab === 'dumps'
+                  ? 'border-[#38BDF8] text-[#38BDF8] font-semibold bg-[#0A131F]'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              <span>Blue Screen Reports</span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border ${
+                  minidumps.length > 0
+                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-400'
+                    : 'border-sky-500/20 bg-[#070D14] text-slate-400'
+                }`}
+              >
+                {minidumps.length}
+              </span>
+            </button>
           </div>
 
-          <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 p-5 space-y-2">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold text-rose-400">
-              <FileWarning className="w-4 h-4" />
-              <span>EVENT LOG CRASHES</span>
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Parses 30-day Windows Event Logs for Display TDR (<code className="font-mono">4101</code>),
-              Kernel-PnP (<code className="font-mono">219/411</code>), UMDF crashes, WHEA hardware
-              faults, and BugCheck records.
-            </p>
-          </div>
+          <div className="p-4 sm:p-5">
+            {activeTab === 'faults' && (
+              <FaultingDevicesPanel
+                devices={faultingDevices}
+                isElectron={isElectron}
+                restartingDeviceId={restartingDeviceId}
+                onRestartDevice={(deviceId) => void restartDevice(deviceId)}
+                onJumpToDriver={onJumpToDriver}
+              />
+            )}
 
-          <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 p-5 space-y-2">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[#34D399]">
-              <ShieldCheck className="w-4 h-4" />
-              <span>STABILITY SCORE &amp; DUMPS</span>
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Inventories <code className="font-mono text-sky-300">C:\Windows\Minidump</code>{' '}
-              metadata read-only and computes a transparent <code className="font-mono">0–100</code>{' '}
-              host stability index.
-            </p>
-          </div>
-        </section>
+            {activeTab === 'events' && (
+              <CrashEventsPanel
+                events={crashEvents}
+                lookbackDays={lookbackDays}
+                onJumpToDriver={onJumpToDriver}
+              />
+            )}
 
-        <section className="rounded-lg border border-sky-500/20 bg-[#0A131F]/80 p-4 flex items-center gap-3 font-mono text-xs text-slate-300">
-          <Cpu className="w-4 h-4 text-[#38BDF8] shrink-0" />
-          <span>
-            IPC contract <code className="text-[#38BDF8]">scanDriverHealth</code> and{' '}
-            <code className="text-[#38BDF8]">restartPnpDevice</code> are registered. Run Phase 1A (
-            <code className="text-slate-100">core/driver-health</code>) and Phase 1B (
-            <code className="text-slate-100">design/driver-health-ui</code>) to activate live crash
-            telemetry.
-          </span>
+            {activeTab === 'dumps' && (
+              <MinidumpsPanel minidumps={minidumps} lookbackDays={lookbackDays} />
+            )}
+          </div>
         </section>
       </div>
     </main>

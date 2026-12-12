@@ -63,6 +63,7 @@ export const DriverUpdatesView: React.FC<DriverUpdatesViewProps> = ({ controller
           onOpenWmiModal={() => setModalState({ open: true, tab: 'wmi' })}
           isScanning={isScanning}
           isCheckingSdio={isCheckingSdio}
+          isElectron={isElectron}
           expertMode={expertMode}
         />
 

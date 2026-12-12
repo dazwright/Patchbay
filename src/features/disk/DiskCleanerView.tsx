@@ -23,92 +23,85 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({ specs, onJumpT
         <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold tracking-wider text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
                 <HardDrive className="w-3.5 h-3.5" />
-                <span>SECTION 03 · DISK USAGE &amp; SAFE CLEANER</span>
+                <span>Disk Cleanup</span>
               </div>
               <h1 className="text-xl font-bold tracking-tight text-white">
-                Storage Telemetry &amp; Allowlisted Cleanup
+                Free Up Disk Space
               </h1>
-              <p className="text-sm text-slate-300 max-w-2xl">
-                Analyzes logical volumes, locates space-heavy directories, and safely reclaims
-                temporary files, stale SDIO caches, and superseded Windows OEM Driver Store
-                packages—with mandatory dry-run previews and locked-file transparency.
+              <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
+                See what&apos;s taking up space on your drives and safely remove temporary files and
+                old driver backups. You&apos;ll always see a preview before anything is deleted.
               </p>
             </div>
 
             <button
               type="button"
               onClick={onJumpToUpdates}
-              className="h-9 px-3 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white font-mono text-xs font-semibold transition-colors cursor-pointer"
+              className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>DRIVER UPDATES</span>
+              <span>Back to Drivers</span>
             </button>
           </div>
 
-          <div className="mt-5 pt-4 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-2 font-mono text-xs text-slate-400 tabular-nums">
+          <div className="mt-5 pt-4 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-400">
             <span>
-              HOST: <strong className="text-slate-100">{specs.osBuild}</strong>
+              System: <strong className="text-slate-100">{specs.osBuild}</strong>
             </span>
             <span>
-              SAFETY MODEL:{' '}
-              <strong className="text-[#34D399]">SERVER-SIDE ALLOWLIST ONLY</strong>
+              Safety:{' '}
+              <strong className="text-[#34D399]">Approved junk folders only</strong>
             </span>
             <span>
-              CONTRACT STATUS:{' '}
-              <strong className="text-[#34D399]">IPC LOCKED (PHASE 2 READY)</strong>
+              Status:{' '}
+              <strong className="text-[#38BDF8]">Coming soon</strong>
             </span>
           </div>
         </section>
 
-        {/* Planned Phase 2 Modules */}
+        {/* Planned Features */}
         <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 p-5 space-y-2">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[#38BDF8]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#38BDF8]">
               <Trash2 className="w-4 h-4" />
-              <span>STALE DRIVER STORE</span>
+              <span>Old Driver Backups</span>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Cross-references <code className="font-mono text-sky-300">pnputil /enum-drivers</code>{' '}
-              against active signed drivers to safely reclaim superseded OEM packages without ever
-              using <code className="font-mono">/force</code>.
+              Finds old, unused copies of drivers that Windows keeps around after updates so you
+              can safely reclaim storage space.
             </p>
           </div>
 
           <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 p-5 space-y-2">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[#FBBF24]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#FBBF24]">
               <FolderTree className="w-4 h-4" />
-              <span>SPACE BREAKDOWN</span>
+              <span>Storage Breakdown</span>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Depth-limited, symlink-safe volume and folder usage scanner highlighting the largest
-              space consumers per drive alongside safe cleanup categories.
+              Shows which drives and folders are taking up the most room on your PC alongside safe
+              cleanup categories.
             </p>
           </div>
 
           <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 p-5 space-y-2">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[#34D399]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#34D399]">
               <Lock className="w-4 h-4" />
-              <span>HARD SAFETY GATES</span>
+              <span>Built-In Safety Checks</span>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Renderer never sends raw delete paths. Every run previews exact reclaimable bytes and
-              reports in-use files honestly under <code className="font-mono">skippedLocked</code>.
+              Only safe, pre-approved folders can be cleaned. You&apos;ll see exactly how much space
+              will be freed first, and files currently in use are safely skipped.
             </p>
           </div>
         </section>
 
-        <section className="rounded-lg border border-sky-500/20 bg-[#0A131F]/80 p-4 flex items-center gap-3 font-mono text-xs text-slate-300">
+        <section className="rounded-lg border border-sky-500/20 bg-[#0A131F]/80 p-4 flex items-center gap-3 text-xs text-slate-300">
           <ShieldAlert className="w-4 h-4 text-[#38BDF8] shrink-0" />
           <span>
-            IPC contract <code className="text-[#38BDF8]">scanDiskUsage</code>,{' '}
-            <code className="text-[#38BDF8]">analyzeFolderUsage</code>,{' '}
-            <code className="text-[#38BDF8]">runDiskCleanup</code>, and{' '}
-            <code className="text-[#38BDF8]">onDiskProgress</code> are registered. Run Phase 2A (
-            <code className="text-slate-100">core/disk-cleaner</code>) and Phase 2B (
-            <code className="text-slate-100">design/disk-cleaner-ui</code>) to activate live disk
-            cleaning.
+            Disk Cleanup is coming in an upcoming update. Check back soon to scan your drives and
+            free up space safely.
           </span>
         </section>
       </div>

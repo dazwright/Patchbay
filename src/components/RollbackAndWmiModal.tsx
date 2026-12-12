@@ -42,7 +42,9 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
   onImportWmiDrivers,
   onSdioSynced,
 }) => {
-  const [tab, setTab] = useState<'rollback' | 'wmi' | 'sdio'>(initialTab);
+  const [tab, setTab] = useState<'rollback' | 'wmi' | 'sdio'>(
+    isElectron && initialTab === 'wmi' ? 'sdio' : initialTab
+  );
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [rawJson, setRawJson] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -86,10 +88,10 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
     setError(null);
     const parsed = parsePowerShellDriverExport(rawJson);
     if (parsed.length === 0) {
-      setError('Invalid JSON payload. Run the PowerShell Win32_PnPSignedDriver query and paste output.');
+      setError("Couldn't read any drivers from that text. Copy the output from PowerShell and paste it here.");
       return;
     }
-    onImportWmiDrivers(parsed, 'Win32_PnPSignedDriver Import');
+    onImportWmiDrivers(parsed, 'Manual Driver Import');
     onClose();
   };
 
@@ -100,7 +102,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
     reader.onload = (ev) => {
       const parsed = parsePowerShellDriverExport(String(ev.target?.result || ''));
       if (parsed.length === 0) {
-        setError('Could not parse drivers from selected file.');
+        setError("Couldn't read any drivers from that file.");
         return;
       }
       onImportWmiDrivers(parsed, file.name);
@@ -115,8 +117,8 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
     setSdioError(null);
     setSdioLogs([
       isInitialSetup
-        ? 'Starting official SDIO bootstrap & Expert Mode configuration...'
-        : 'Syncing latest SDIO DriverPack indexes...',
+        ? 'Setting up the Extra Driver Library...'
+        : 'Refreshing the Extra Driver Library catalogs...',
     ]);
     try {
       const res = isInitialSetup
@@ -129,11 +131,11 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
       if (!res.success && res.error) {
         setSdioError(res.error);
       } else {
-        setSdioLogs((prev) => [...prev, 'Re-scanning Windows hardware against synced SDIO DriverPack indexes...']);
+        setSdioLogs((prev) => [...prev, 'Scanning your PC with the updated driver library...']);
         await onSdioSynced();
       }
     } catch (err) {
-      setSdioError(err instanceof Error ? err.message : 'SDIO operation failed.');
+      setSdioError(err instanceof Error ? err.message : "Driver Library action couldn't finish.");
     } finally {
       setSdioBusy(false);
     }
@@ -150,7 +152,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
       return;
     }
     setSdioBusy(true);
-    setSdioLogs(['SDIO folder verified & Expert Mode enabled in sdio.cfg. Re-scanning hardware...']);
+    setSdioLogs(['Driver Library folder verified. Scanning your PC...']);
     try {
       await onSdioSynced();
     } finally {
@@ -172,34 +174,36 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
           <div className="flex items-center gap-4 overflow-x-auto">
             <button
               onClick={() => setTab('sdio')}
-              className={`font-mono text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'sdio'
                   ? 'text-[#38BDF8] border-[#38BDF8]'
                   : 'text-slate-400 border-transparent hover:text-slate-200'
               }`}
             >
-              SDIO PACKS &amp; EXPERT MODE
+              Extra Driver Library
             </button>
             <button
               onClick={() => setTab('rollback')}
-              className={`font-mono text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'rollback'
                   ? 'text-[#38BDF8] border-[#38BDF8]'
                   : 'text-slate-400 border-transparent hover:text-slate-200'
               }`}
             >
-              ROLLBACK INF &amp; RESTORE
+              Undo &amp; Recovery
             </button>
-            <button
-              onClick={() => setTab('wmi')}
-              className={`font-mono text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-                tab === 'wmi'
-                  ? 'text-[#38BDF8] border-[#38BDF8]'
-                  : 'text-slate-400 border-transparent hover:text-slate-200'
-              }`}
-            >
-              WMI SOURCE &amp; EXE BUILD
-            </button>
+            {!isElectron && (
+              <button
+                onClick={() => setTab('wmi')}
+                className={`text-xs font-semibold pb-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                  tab === 'wmi'
+                    ? 'text-[#38BDF8] border-[#38BDF8]'
+                    : 'text-slate-400 border-transparent hover:text-slate-200'
+                }`}
+              >
+                Manual Import
+              </button>
+            )}
           </div>
 
           <button
@@ -215,64 +219,63 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
         <div className="p-5 space-y-4 max-h-[78vh] overflow-y-auto">
           {tab === 'sdio' ? (
             <>
-              <div className="p-3.5 rounded bg-[#070D14] border border-sky-500/20 space-y-2">
+              <div className="p-3.5 rounded bg-[#070D14] border border-sky-500/20 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="font-mono text-[11px] font-semibold text-[#38BDF8] flex items-center gap-1.5">
+                  <div className="text-xs font-semibold text-[#38BDF8] flex items-center gap-1.5">
                     <PackageCheck className="w-4 h-4" />
-                    <span>SNAPPY DRIVER INSTALLER ORIGIN (SDIO) ENGINE</span>
+                    <span>Extra Driver Library (SDIO)</span>
                   </div>
                   <span
-                    className={`font-mono text-[10px] font-semibold ${
+                    className={`text-xs font-semibold ${
                       sdioStatus?.installed ? 'text-[#34D399]' : 'text-[#FBBF24]'
                     }`}
                   >
                     {sdioStatus?.installed
-                      ? `INSTALLED (${sdioStatus.version || 'OK'})`
-                      : 'NOT INSTALLED'}
+                      ? `Installed${sdioStatus.version ? ` (${sdioStatus.version})` : ''}`
+                      : 'Not Installed'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Checks your hardware IDs against official <strong className="text-white">SDIO DriverPack indexes</strong> over standard HTTPS WebSeed (no BitTorrent/P2P required) using{' '}
-                  <code className="font-mono text-[#38BDF8]">-expertmode</code>, catching newer third-party, OEM, chipset, audio, and GPU drivers that Windows Update does not advertise.
+                  Searches an open-source driver catalog over a standard secure web connection to find newer graphics, audio, network, and motherboard updates that Windows Update sometimes misses.
                 </p>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 font-mono text-[10px]">
-                  <div className="p-2 rounded bg-[#0A131F] border border-sky-500/15">
-                    <div className="text-slate-500">BINARY</div>
-                    <div className="text-slate-200 font-semibold mt-0.5">
-                      {sdioStatus?.version || 'Pending'}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
+                  <div className="p-2.5 rounded bg-[#0A131F] border border-sky-500/15">
+                    <div className="text-[11px] text-slate-400">Engine Version</div>
+                    <div className="font-mono text-slate-200 font-semibold mt-0.5">
+                      {sdioStatus?.version || 'Not set up'}
                     </div>
                   </div>
-                  <div className="p-2 rounded bg-[#0A131F] border border-sky-500/15">
-                    <div className="text-slate-500">INDEXES (.BIN)</div>
-                    <div className="text-[#38BDF8] font-semibold mt-0.5">
+                  <div className="p-2.5 rounded bg-[#0A131F] border border-sky-500/15">
+                    <div className="text-[11px] text-slate-400">Driver Catalogs</div>
+                    <div className="font-mono text-[#38BDF8] font-semibold mt-0.5 tabular-nums">
                       {sdioStatus?.indexCount ?? 0}
                     </div>
                   </div>
-                  <div className="p-2 rounded bg-[#0A131F] border border-sky-500/15">
-                    <div className="text-slate-500">CACHED (.7Z)</div>
-                    <div className="text-[#34D399] font-semibold mt-0.5">
+                  <div className="p-2.5 rounded bg-[#0A131F] border border-sky-500/15">
+                    <div className="text-[11px] text-slate-400">Saved Packages</div>
+                    <div className="font-mono text-[#34D399] font-semibold mt-0.5 tabular-nums">
                       {sdioStatus?.packCount ?? 0}
                     </div>
                   </div>
-                  <div className="p-2 rounded bg-[#0A131F] border border-sky-500/15">
-                    <div className="text-slate-500">SDIO.CFG</div>
+                  <div className="p-2.5 rounded bg-[#0A131F] border border-sky-500/15">
+                    <div className="text-[11px] text-slate-400">Detail Mode</div>
                     <div className="text-slate-200 font-semibold mt-0.5">
-                      {sdioStatus?.expertMode ? '-expertmode' : 'Standard'}
+                      {sdioStatus?.expertMode ? 'Advanced' : 'Standard'}
                     </div>
                   </div>
                 </div>
 
                 {sdioStatus?.sdioDir && (
-                  <div className="font-mono text-[10px] text-slate-400 truncate pt-1" title={sdioStatus.sdioDir}>
-                    PATH: {sdioStatus.sdioDir}
+                  <div className="font-mono text-[11px] text-slate-400 truncate pt-1" title={sdioStatus.sdioDir}>
+                    Folder: {sdioStatus.sdioDir}
                   </div>
                 )}
               </div>
 
               {!isElectron ? (
                 <div className="p-3.5 rounded bg-[#FBBF24]/10 border border-[#FBBF24]/40 text-xs text-amber-100 leading-relaxed">
-                  SDIO package checking, index syncing, and Expert Mode execution require the native Windows <code className="font-mono text-white">PatchBay .exe</code>. In the browser preview sandbox, external Windows binaries cannot run.
+                  The Extra Driver Library runs inside the PatchBay Windows desktop app. It isn&apos;t available in a web browser preview.
                 </div>
               ) : (
                 <>
@@ -287,7 +290,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                       type="button"
                       disabled={sdioBusy}
                       onClick={() => handleSetupOrSyncSdio(!sdioStatus?.installed)}
-                      className="px-3.5 py-2 rounded font-mono text-[11px] font-semibold bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3.5 py-2 rounded text-xs font-semibold bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       {sdioBusy ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -296,8 +299,8 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                       )}
                       <span>
                         {sdioStatus?.installed
-                          ? 'SYNC LATEST SDIO INDEXES & SCAN'
-                          : 'DOWNLOAD SDIO & FETCH INDEXES'}
+                          ? 'Refresh Driver Library & Scan'
+                          : 'Download Driver Library'}
                       </span>
                     </button>
 
@@ -305,10 +308,10 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                       type="button"
                       disabled={sdioBusy}
                       onClick={handleSelectSdioFolder}
-                      className="px-3 py-2 rounded font-mono text-[11px] font-medium bg-[#070D14] border border-sky-500/30 hover:border-[#38BDF8] text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-2 rounded text-xs font-medium bg-[#070D14] border border-sky-500/30 hover:border-[#38BDF8] text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FolderOpen className="w-3.5 h-3.5 text-[#38BDF8]" />
-                      <span>USE EXISTING SDIO FOLDER</span>
+                      <span>Choose Existing Folder</span>
                     </button>
 
                     {sdioStatus?.installed && (
@@ -319,24 +322,24 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                           setSdioError(null);
                           const res = await window.electronAPI?.launchSdioExpert();
                           if (res && typeof res === 'object' && !res.success && res.error) {
-                            setSdioError(`Could not launch SDIO Expert GUI: ${res.error}`);
+                            setSdioError(`Couldn't open the SDIO app: ${res.error}`);
                           }
                         }}
-                        className="px-3 py-2 rounded font-mono text-[11px] font-medium bg-[#070D14] border border-emerald-500/35 hover:border-[#34D399] text-[#34D399] inline-flex items-center gap-1.5 cursor-pointer"
+                        className="px-3 py-2 rounded text-xs font-medium bg-[#070D14] border border-emerald-500/35 hover:border-[#34D399] text-[#34D399] inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <SlidersHorizontal className="w-3.5 h-3.5" />
-                        <span>LAUNCH SDIO EXPERT GUI</span>
+                        <span>Open SDIO App (Advanced)</span>
                       </button>
                     )}
                   </div>
 
                   {sdioLogs.length > 0 && (
                     <div className="p-3 rounded bg-[#070D14] border border-sky-500/20 space-y-1.5">
-                      <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400 uppercase">
-                        <Terminal className="w-3 h-3 text-[#38BDF8]" />
-                        <span>SDIO ENGINE LOG</span>
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                        <Terminal className="w-3.5 h-3.5 text-[#38BDF8]" />
+                        <span>Activity Log</span>
                       </div>
-                      <div className="font-mono text-[10px] text-slate-300 max-h-40 overflow-y-auto space-y-0.5">
+                      <div className="font-mono text-[11px] text-slate-300 max-h-40 overflow-y-auto space-y-0.5">
                         {sdioLogs.map((l, i) => (
                           <div key={i} className="break-words">
                             <span className="text-sky-500/60 mr-1.5">&gt;</span>
@@ -352,83 +355,30 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
           ) : tab === 'rollback' ? (
             <>
               <div className="space-y-1">
-                <div className="font-mono text-[10px] text-[#38BDF8] uppercase">
-                  TARGET DRIVER: {node.busLane} · {node.infFile}
+                <div className="text-xs text-[#38BDF8] font-medium">
+                  Selected Driver
                 </div>
                 <h3 className="text-sm font-bold text-white">{node.name}</h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  If a driver update causes problems, you can restore the previous version in Device Manager or roll back your PC using Windows System Restore.
+                </p>
               </div>
-
-              <div className="p-3.5 rounded bg-[#070D14] border border-sky-500/20 space-y-2">
-                <div className="flex items-center justify-between font-mono text-[11px]">
-                  <span className="text-slate-300 font-semibold">1. Inspect DriverStore INF Package</span>
-                  <button
-                    onClick={() => copyText('pnputil', rollbackCmd)}
-                    className="text-[#38BDF8] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedCmd === 'pnputil' ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedCmd === 'pnputil' ? 'COPIED' : 'COPY'}</span>
-                  </button>
-                </div>
-                <pre className="font-mono text-[11px] text-[#38BDF8] overflow-x-auto select-all">{rollbackCmd}</pre>
-              </div>
-
-              <div className="p-3.5 rounded bg-[#070D14] border border-sky-500/20 space-y-2">
-                <div className="flex items-center justify-between font-mono text-[11px]">
-                  <span className="text-slate-300 font-semibold">2. Create Pre-Patch Restore Point</span>
-                  <button
-                    onClick={() => copyText('restore', restorePointCmd)}
-                    className="text-[#38BDF8] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedCmd === 'restore' ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedCmd === 'restore' ? 'COPIED' : 'COPY'}</span>
-                  </button>
-                </div>
-                <pre className="font-mono text-[11px] text-[#34D399] overflow-x-auto select-all">{restorePointCmd}</pre>
-              </div>
-
-              {node.wingetCommand && (
-                <div className="p-3.5 rounded bg-[#070D14] border border-sky-500/20 space-y-2">
-                  <div className="flex items-center justify-between font-mono text-[11px]">
-                    <span className="text-slate-300 font-semibold">3. Automated winget Package Route</span>
-                    <div className="flex items-center gap-3">
-                      {isElectron && (
-                        <button
-                          onClick={() => window.electronAPI?.runWingetUpgrade(node.wingetCommand!)}
-                          className="px-2 py-0.5 rounded bg-[#38BDF8] text-[#070D14] font-semibold cursor-pointer"
-                        >
-                          RUN IN TERMINAL
-                        </button>
-                      )}
-                      <button
-                        onClick={() => copyText('winget', node.wingetCommand!)}
-                        className="text-[#38BDF8] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedCmd === 'winget' ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiedCmd === 'winget' ? 'COPIED' : 'COPY'}</span>
-                      </button>
-                    </div>
-                  </div>
-                  <pre className="font-mono text-[11px] text-[#FBBF24] overflow-x-auto select-all">
-                    {node.wingetCommand}
-                  </pre>
-                </div>
-              )}
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {isElectron && (
                   <>
                     <button
                       onClick={() => window.electronAPI?.openDeviceManager()}
-                      className="px-3 py-1.5 rounded font-mono text-[11px] font-semibold bg-[#0B1624] border border-sky-500/30 hover:border-[#38BDF8] text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3.5 py-2 rounded text-xs font-semibold bg-[#0B1624] border border-sky-500/30 hover:border-[#38BDF8] text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5 text-[#38BDF8]" />
-                      <span>OPEN devmgmt.msc</span>
+                      <span>Open Device Manager</span>
                     </button>
                     <button
                       onClick={() => window.electronAPI?.openSystemProtection()}
-                      className="px-3 py-1.5 rounded font-mono text-[11px] font-semibold bg-[#0B1624] border border-sky-500/30 hover:border-[#38BDF8] text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3.5 py-2 rounded text-xs font-semibold bg-[#0B1624] border border-sky-500/30 hover:border-[#38BDF8] text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <span>SYSTEM PROTECTION</span>
+                      <span>Open System Restore</span>
                     </button>
                   </>
                 )}
@@ -442,47 +392,108 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                       window.electronAPI.openExternal(node.downloadUrl);
                     }
                   }}
-                  className="px-3 py-1.5 rounded font-mono text-[11px] font-semibold bg-[#38BDF8] text-[#070D14] inline-flex items-center gap-1.5"
+                  className="px-3.5 py-2 rounded text-xs font-semibold bg-[#38BDF8] text-[#070D14] inline-flex items-center gap-1.5"
                 >
-                  <span>OEM DOWNLOAD</span>
-                  <ExternalLink className="w-3 h-3" />
+                  <span>Manufacturer Website</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               </div>
+
+              <details className="rounded bg-[#070D14] border border-sky-500/20 p-3.5 space-y-3">
+                <summary className="text-xs font-semibold text-slate-300 hover:text-white cursor-pointer select-none">
+                  Advanced command-line tools
+                </summary>
+
+                <div className="pt-3 space-y-3">
+                  <div className="p-3 rounded bg-[#0A131F] border border-sky-500/15 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300 font-medium">1. View installed driver package</span>
+                      <button
+                        onClick={() => copyText('pnputil', rollbackCmd)}
+                        className="text-[#38BDF8] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedCmd === 'pnputil' ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedCmd === 'pnputil' ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                    <pre className="font-mono text-[11px] text-[#38BDF8] overflow-x-auto select-all">{rollbackCmd}</pre>
+                  </div>
+
+                  <div className="p-3 rounded bg-[#0A131F] border border-sky-500/15 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300 font-medium">2. Save a manual Windows Restore Point</span>
+                      <button
+                        onClick={() => copyText('restore', restorePointCmd)}
+                        className="text-[#38BDF8] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedCmd === 'restore' ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedCmd === 'restore' ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                    <pre className="font-mono text-[11px] text-[#34D399] overflow-x-auto select-all">{restorePointCmd}</pre>
+                  </div>
+
+                  {node.wingetCommand && (
+                    <div className="p-3 rounded bg-[#0A131F] border border-sky-500/15 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-300 font-medium">3. Install manufacturer app via winget</span>
+                        <div className="flex items-center gap-3">
+                          {isElectron && (
+                            <button
+                              onClick={() => window.electronAPI?.runWingetUpgrade(node.wingetCommand!)}
+                              className="px-2 py-0.5 rounded bg-[#38BDF8] text-[#070D14] font-semibold cursor-pointer"
+                            >
+                              Run
+                            </button>
+                          )}
+                          <button
+                            onClick={() => copyText('winget', node.wingetCommand!)}
+                            className="text-[#38BDF8] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedCmd === 'winget' ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedCmd === 'winget' ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      </div>
+                      <pre className="font-mono text-[11px] text-[#FBBF24] overflow-x-auto select-all">
+                        {node.wingetCommand}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              </details>
             </>
           ) : (
             <>
               <div className="p-3.5 rounded bg-[#070D14] border border-sky-500/20 space-y-2">
-                <div className="font-mono text-[11px] font-semibold text-[#34D399]">
-                  GITHUB ACTIONS WINDOWS .EXE PACKAGING
+                <div className="text-xs font-semibold text-[#34D399]">
+                  Windows Desktop App Recommended
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Push this repository to GitHub to build <code className="font-mono text-[#38BDF8]">PatchBay-Setup-1.0.0.exe</code> and{' '}
-                  <code className="font-mono text-[#38BDF8]">PatchBay-Portable-1.0.0.exe</code> via{' '}
-                  <code className="font-mono text-slate-200">.github/workflows/build-windows.yml</code>. When launched as{' '}
-                  <code className="font-mono text-slate-200">patchbay.exe</code>, WMI + SDIO scanning executes natively without manual scripts.
+                  For automatic scanning and one-click driver updates, open the PatchBay Windows desktop app. You can also connect this browser preview using the optional helper script below.
                 </p>
                 {!isElectron && (
                   <button
                     onClick={() => downloadWindowsInstaller(window.location.origin)}
-                    className="px-3 py-1.5 rounded font-mono text-[11px] font-semibold bg-[#0B1624] border border-sky-500/35 hover:border-[#38BDF8] text-[#38BDF8] cursor-pointer"
+                    className="px-3 py-1.5 rounded text-xs font-semibold bg-[#0B1624] border border-sky-500/35 hover:border-[#38BDF8] text-[#38BDF8] cursor-pointer"
                   >
-                    DOWNLOAD WINDOWS BRIDGE (.bat)
+                    Download Windows Helper Script (.bat)
                   </button>
                 )}
               </div>
 
               <div className="p-3.5 rounded bg-[#070D14] border border-sky-500/20 space-y-2">
-                <div className="flex items-center justify-between font-mono text-[11px]">
+                <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-300 font-semibold flex items-center gap-1.5">
                     <Terminal className="w-3.5 h-3.5 text-[#38BDF8]" />
-                    <span>Import Live Win32_PnPSignedDriver JSON</span>
+                    <span>Import a Saved PC Driver List (JSON)</span>
                   </span>
                   <button
                     onClick={() => copyText('wmi', wmiDumpCmd)}
                     className="text-[#38BDF8] hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
                     {copiedCmd === 'wmi' ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedCmd === 'wmi' ? 'COPIED' : 'COPY PS1'}</span>
+                    <span>{copiedCmd === 'wmi' ? 'Copied' : 'Copy Command'}</span>
                   </button>
                 </div>
                 <pre className="font-mono text-[10px] text-slate-400 overflow-x-auto select-all">{wmiDumpCmd}</pre>
@@ -491,24 +502,24 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
                   value={rawJson}
                   onChange={(e) => setRawJson(e.target.value)}
                   rows={3}
-                  placeholder="Paste Win32_PnPSignedDriver JSON output here..."
+                  placeholder="Paste your exported driver list (JSON) here..."
                   className="w-full p-2.5 rounded bg-[#0A131F] border border-sky-500/20 font-mono text-[11px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-[#38BDF8]"
                 />
 
-                {error && <div className="font-mono text-[11px] text-[#F43F5E]">{error}</div>}
+                {error && <div className="text-xs text-[#F43F5E]">{error}</div>}
 
                 <div className="flex items-center justify-between gap-3">
-                  <label className="px-3 py-1.5 rounded font-mono text-[11px] border border-sky-500/25 bg-[#0B1624] hover:border-[#38BDF8] text-slate-300 inline-flex items-center gap-1.5 cursor-pointer">
+                  <label className="px-3 py-1.5 rounded text-xs border border-sky-500/25 bg-[#0B1624] hover:border-[#38BDF8] text-slate-300 inline-flex items-center gap-1.5 cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>LOAD .JSON FILE</span>
+                    <span>Choose File (.json)</span>
                     <input type="file" accept=".json,.txt" onChange={handleFileUpload} className="hidden" />
                   </label>
 
                   <button
                     onClick={handleImport}
-                    className="px-4 py-1.5 rounded font-mono text-[11px] font-semibold bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] cursor-pointer"
+                    className="px-4 py-1.5 rounded text-xs font-semibold bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] cursor-pointer"
                   >
-                    IMPORT INTO TOPOLOGY
+                    Import Drivers
                   </button>
                 </div>
               </div>

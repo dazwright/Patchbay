@@ -80,7 +80,7 @@ describe('NodeInspectorDrawer SHA-256 safety gate', () => {
       />
     );
 
-    const patchBtn = screen.getByRole('button', { name: /Patch Single Driver/i });
+    const patchBtn = screen.getByRole('button', { name: /Update Driver/i });
     fireEvent.click(patchBtn);
 
     expect(onPatchSingle).toHaveBeenCalledWith('gpu-01');
@@ -113,15 +113,15 @@ describe('NodeInspectorDrawer SHA-256 safety gate', () => {
       />
     );
 
-    const riskBtn = screen.getByRole('button', { name: /Review Hash Risk to Patch/i });
+    const riskBtn = screen.getByRole('button', { name: /Review Safety Warning/i });
     fireEvent.click(riskBtn);
 
     expect(onPatchSingle).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByText(/CRYPTOGRAPHIC INTEGRITY FAILURE/i)).toBeInTheDocument();
+    expect(screen.getByText(/File May Be Damaged or Altered/i)).toBeInTheDocument();
 
-    // Confirm button remains disabled until the operator explicitly checks the risk acknowledgment box.
-    const confirmBtn = screen.getByRole('button', { name: /Acknowledge Risk & Proceed/i });
+    // Confirm button remains disabled until the user explicitly checks the risk acknowledgment box.
+    const confirmBtn = screen.getByRole('button', { name: /Install Anyway \(Not Recommended\)/i });
     expect(confirmBtn).toBeDisabled();
 
     const modalCheckboxes = screen.getAllByRole('checkbox');

@@ -61,7 +61,6 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
 
   const navItems: Array<{
     id: PatchBaySection;
-    code: string;
     label: string;
     icon: React.ReactNode;
     badge?: string;
@@ -69,16 +68,14 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   }> = [
     {
       id: 'updates',
-      code: '01',
-      label: 'UPDATES',
+      label: 'Drivers',
       icon: <Cpu className="w-3.5 h-3.5 shrink-0" />,
       badge: outdatedCount > 0 ? String(outdatedCount) : undefined,
       badgeTone: outdatedCount > 0 ? 'amber' : 'emerald',
     },
     {
       id: 'health',
-      code: '02',
-      label: 'HEALTH',
+      label: 'PC Health',
       icon: <Activity className="w-3.5 h-3.5 shrink-0" />,
       badge:
         typeof healthFaultCount === 'number' && healthFaultCount > 0
@@ -88,8 +85,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
     },
     {
       id: 'disk',
-      code: '03',
-      label: 'DISK',
+      label: 'Disk Cleanup',
       icon: <HardDrive className="w-3.5 h-3.5 shrink-0" />,
       badge: reclaimableLabel,
       badgeTone: 'sky',
@@ -112,11 +108,6 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           <span className="text-[15px] font-bold tracking-tight text-white whitespace-nowrap">
             PatchBay
           </span>
-          {isElectron && (
-            <span className="hidden 2xl:inline-block font-mono text-[10px] font-semibold tracking-wider px-2 py-0.5 rounded bg-[#070D14] border border-sky-500/30 text-[#38BDF8] whitespace-nowrap">
-              NATIVE WMI
-            </span>
-          )}
         </div>
 
         {/* Three-Section Segmented Navigation */}
@@ -134,18 +125,17 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => onSelectSection(item.id)}
-                className={`h-7 px-2.5 inline-flex items-center gap-1.5 rounded font-mono text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`h-7 px-2.5 inline-flex items-center gap-1.5 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   isActive
                     ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/50'
                     : 'text-slate-400 hover:text-slate-100 hover:bg-sky-500/5 border border-transparent'
                 }`}
               >
                 {item.icon}
-                <span className="hidden sm:inline text-slate-500 text-[10px]">{item.code}</span>
                 <span>{item.label}</span>
                 {item.badge && item.badgeTone && (
                   <span
-                    className={`px-1.5 py-0.2 rounded border text-[10px] tabular-nums ${badgeToneClasses[item.badgeTone]}`}
+                    className={`px-1.5 py-0.2 rounded border font-mono text-[10px] tabular-nums ${badgeToneClasses[item.badgeTone]}`}
                   >
                     {item.badge}
                   </span>
@@ -156,13 +146,9 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         </nav>
       </div>
 
-      {/* Center: Real-time host telemetry strip */}
-      <div className="hidden 2xl:flex items-center gap-2.5 font-mono text-[11px] tabular-nums text-slate-300 bg-[#070D14] border border-sky-500/20 px-3.5 py-1.5 rounded">
-        <span className="text-slate-400">HOST:</span>
-        <span className="text-slate-100 font-medium truncate max-w-[180px]">{specs.osBuild}</span>
-        <span className="text-sky-500/50" aria-hidden="true">•</span>
-        <span className="text-slate-400">BUS_CLK:</span>
-        <span className="text-[#38BDF8] font-medium">{specs.busClockMhz}</span>
+      {/* Center: System status strip */}
+      <div className="hidden 2xl:flex items-center gap-2.5 text-xs text-slate-300 bg-[#070D14] border border-sky-500/20 px-3.5 py-1.5 rounded">
+        <span className="text-slate-200 font-medium truncate max-w-[200px]">{specs.osBuild}</span>
         <span className="text-sky-500/50" aria-hidden="true">•</span>
         <span
           className={
@@ -174,16 +160,16 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           }
         >
           {isScanning
-            ? 'SCANNING WMI + WUA + SDIO...'
+            ? 'Scanning your PC...'
             : isCheckingSdio
-            ? 'CHECKING FOR NEW SDIO PACKS...'
+            ? 'Checking driver library...'
             : specs.wuaStatus === 'unavailable' &&
               specs.catalogStatus === 'unavailable' &&
               !specs.sdioScanRan
-            ? 'CATALOG QUERY UNAVAILABLE'
+            ? "Couldn't reach update servers"
             : outdatedCount > 0
-            ? `${outdatedCount} ${outdatedCount === 1 ? 'DRIVER REQUIRES' : 'DRIVERS REQUIRE'} INF PATCH`
-            : 'ALL DRIVERS VERIFIED CURRENT'}
+            ? `${outdatedCount} ${outdatedCount === 1 ? 'update available' : 'updates available'}`
+            : 'All drivers up to date'}
         </span>
       </div>
 
@@ -194,8 +180,8 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             type="button"
             onClick={onOpenSdioModal}
             disabled={isExecuting}
-            title="Configure Snappy Driver Installer Origin (SDIO) DriverPacks & Indexes"
-            className={`h-9 px-2.5 inline-flex items-center gap-1.5 rounded border font-mono text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            title="Manage the Extra Driver Library (finds updates Windows Update sometimes misses)"
+            className={`h-9 px-3 inline-flex items-center gap-1.5 rounded border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
               isCheckingSdio
                 ? 'border-[#38BDF8] bg-[#38BDF8]/15 text-[#38BDF8]'
                 : sdioInstalled && sdioIndexes > 0
@@ -210,35 +196,36 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             )}
             <span className="hidden md:inline">
               {isCheckingSdio
-                ? 'CHECKING SDIO...'
+                ? 'Checking Library...'
                 : sdioInstalled
                 ? sdioIndexes > 0
-                  ? `SDIO (${sdioIndexes} IDX)`
-                  : 'SDIO (SYNC IDX)'
-                : 'SDIO PACKS'}
+                  ? 'Driver Library'
+                  : 'Refresh Library'
+                : 'Driver Library'}
             </span>
           </button>
 
           <button
             type="button"
             onClick={onToggleExpertMode}
-            title="Toggle SDIO Expert Mode driver pack & hardware ID diagnostics"
-            className={`h-9 px-2.5 inline-flex items-center gap-1.5 rounded border font-mono text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            title="Show technical details such as Hardware IDs, file names, and driver pack info"
+            aria-pressed={expertMode}
+            className={`h-9 px-3 inline-flex items-center gap-1.5 rounded border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
               expertMode
                 ? 'border-[#38BDF8] bg-[#38BDF8]/15 text-[#38BDF8]'
                 : 'border-sky-500/25 bg-[#0B1624] text-slate-400 hover:text-slate-200 hover:border-sky-400/50'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">EXPERT MODE</span>
+            <span className="hidden sm:inline">Advanced</span>
           </button>
 
           <button
             type="button"
             onClick={onRescan}
             disabled={isScanning || isExecuting}
-            title="Re-Scan Hardware Drivers (WMI + WUA + MS Catalog + SDIO)"
-            aria-label="Re-Scan Bus"
+            title="Scan your PC for driver updates"
+            aria-label="Scan for driver updates"
             className="h-9 w-9 inline-flex items-center justify-center rounded border border-sky-500/25 bg-[#0B1624] hover:bg-sky-500/10 hover:border-[#38BDF8] text-slate-300 hover:text-[#38BDF8] transition-colors disabled:opacity-40 cursor-pointer"
           >
             <RotateCw className={`w-4 h-4 ${isScanning ? 'animate-spin text-[#38BDF8]' : ''}`} />
@@ -248,25 +235,25 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             type="button"
             onClick={onPatchAll}
             disabled={stagedCount === 0 || isExecuting || isScanning}
-            className="h-9 px-4 inline-flex items-center gap-2 rounded font-mono text-xs font-semibold tracking-wide bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] disabled:bg-slate-800 disabled:text-slate-500 disabled:border disabled:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-9 px-4 inline-flex items-center gap-2 rounded text-xs font-semibold bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] disabled:bg-slate-800 disabled:text-slate-500 disabled:border disabled:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>
               {isExecuting
-                ? 'EXECUTING PIPELINE...'
+                ? 'Updating...'
                 : stagedCount > 0
-                ? `PATCH ALL ${stagedCount} ${stagedCount === 1 ? 'DRIVER' : 'DRIVERS'}`
-                : '0 DRIVERS STAGED'}
+                ? `Update ${stagedCount} ${stagedCount === 1 ? 'Driver' : 'Selected'}`
+                : 'Select Drivers to Update'}
             </span>
             {!isExecuting && stagedCount > 0 && <ArrowRight className="w-3.5 h-3.5" />}
           </button>
         </div>
       ) : (
-        <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400 shrink-0">
-          <span className="hidden md:inline px-2.5 py-1 rounded bg-[#070D14] border border-sky-500/20 text-slate-300 tabular-nums">
+        <div className="flex items-center gap-2 text-xs text-slate-400 shrink-0">
+          <span className="hidden md:inline px-2.5 py-1 rounded bg-[#070D14] border border-sky-500/20 text-slate-300">
             {specs.osBuild}
           </span>
-          <span className="px-2.5 py-1 rounded bg-[#070D14] border border-[#38BDF8]/30 text-[#38BDF8]">
-            {activeSection === 'health' ? 'DIAGNOSTIC MODE' : 'STORAGE ANALYZER'}
+          <span className="px-2.5 py-1 rounded bg-[#070D14] border border-[#38BDF8]/30 text-[#38BDF8] font-medium">
+            {activeSection === 'health' ? 'PC Health Check' : 'Disk Cleanup'}
           </span>
         </div>
       )}

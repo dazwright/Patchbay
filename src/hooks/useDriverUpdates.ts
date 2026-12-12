@@ -18,8 +18,8 @@ import {
 import { checkLocalAgent, runLiveAgentScan } from '../services/localAgent';
 import { PatchProgressEvent, InstallTargetSpec } from '../types/electron';
 
-const STORAGE_SPECS_KEY = 'patchbay_specs_v2';
-const STORAGE_DRIVERS_KEY = 'patchbay_drivers_v4';
+const STORAGE_SPECS_KEY = 'patchbay_specs_v3';
+const STORAGE_DRIVERS_KEY = 'patchbay_drivers_v5';
 
 export const INITIAL_PIPELINE: ExecutionPipelineState = {
   active: false,
@@ -35,11 +35,11 @@ export const INITIAL_PIPELINE: ExecutionPipelineState = {
 /** Fallback placeholder shown in the inspector while the initial WMI scan is running. */
 export const SCANNING_PLACEHOLDER_NODE: DriverItem = {
   id: 'placeholder',
-  name: 'Scanning Hardware...',
-  busLane: 'WMI · WUA · SDIO',
+  name: 'Scanning your PC...',
+  busLane: 'Scanning',
   category: 'system',
   manufacturer: 'Windows',
-  hardwareId: 'Pending WMI enumeration',
+  hardwareId: 'Scanning hardware...',
   infFile: 'pending.inf',
   sha256: '—',
   installedVersion: '—',
@@ -53,7 +53,7 @@ export const SCANNING_PLACEHOLDER_NODE: DriverItem = {
   whqlCertified: true,
   fileSize: '—',
   releaseType: 'WHQL Certified',
-  releaseNotes: ['Querying local Windows Driver Store, Windows Update Agent, and SDIO indexes...'],
+  releaseNotes: ['Checking your installed drivers and looking for available updates...'],
   downloadUrl: '',
   microsoftCatalogUrl: '',
 };
@@ -82,13 +82,13 @@ export function useDriverUpdates() {
     return {
       osName: probed.osName || 'Windows 11 Pro 64-bit',
       osBuild: probed.osBuild || 'Windows 11 Build 22631',
-      cpuName: probed.cpuName || 'AMD Ryzen 7 7800X3D • 16-Thread Host',
+      cpuName: probed.cpuName || 'AMD Ryzen 7 7800X3D (16 threads)',
       cpuCores: probed.cpuCores || 16,
       busClockMhz: probed.busClockMhz || '100.0 MHz',
-      systemMemory: probed.systemMemory || '32 GB DDR5-6000',
+      systemMemory: probed.systemMemory || '32 GB RAM',
       gpuName: probed.gpuName || 'NVIDIA GeForce RTX 3060',
-      motherboard: probed.motherboard || 'AM5 X670E PCIe 5.0 Root Complex',
-      biosVersion: probed.biosVersion || 'UEFI AGESA 1.2.0.2',
+      motherboard: probed.motherboard || 'AM5 X670E Motherboard',
+      biosVersion: probed.biosVersion || 'BIOS 1.2.0.2',
       lastScanDate: probed.lastScanDate || '00:00:00',
       hardwareProbedViaBrowser: true,
       wuaStatus: isElectron ? 'ok' : 'preview',
@@ -112,7 +112,7 @@ export function useDriverUpdates() {
 
   const [selectedNodeId, setSelectedNodeId] = useState<string>(() => drivers[0]?.id || '');
   const [showUpToDate, setShowUpToDate] = useState(false);
-  const [expertMode, setExpertMode] = useState(true);
+  const [expertMode, setExpertMode] = useState(false);
   const [autoRestoreArmed, setAutoRestoreArmed] = useState(true);
   const [isScanning, setIsScanning] = useState(isElectron);
   const [isCheckingSdio, setIsCheckingSdio] = useState(isElectron);
@@ -168,13 +168,13 @@ export function useDriverUpdates() {
         ...prev,
         osName: data.os || prev.osName,
         osBuild: data.os || prev.osBuild,
-        cpuName: data.cpu ? `${data.cpu} • ${prev.cpuCores}-Thread Host` : prev.cpuName,
-        systemMemory: data.memoryGb ? `${data.memoryGb} GB System RAM` : prev.systemMemory,
+        cpuName: data.cpu || prev.cpuName,
+        systemMemory: data.memoryGb ? `${data.memoryGb} GB RAM` : prev.systemMemory,
         gpuName: data.gpu || prev.gpuName,
         motherboard: data.motherboard || prev.motherboard,
         biosVersion: data.bios || prev.biosVersion,
         lastScanDate: new Date().toLocaleTimeString('en-US', { hour12: false }),
-        importedCustomFile: `Native WMI + WUA + Catalog${data.sdioScanRan ? ' + SDIO' : ''} (${data.hostname || 'HOST'})`,
+        importedCustomFile: `Windows Scan (${data.hostname || 'This PC'})`,
         wuaStatus: data.wuaStatus || 'ok',
         wuaError: data.wuaError || undefined,
         catalogStatus: data.catalogStatus || 'ok',
@@ -189,7 +189,7 @@ export function useDriverUpdates() {
       setSpecs((prev) => ({
         ...prev,
         wuaStatus: 'unavailable',
-        wuaError: err instanceof Error ? err.message : 'WMI/WUA scan failed.',
+        wuaError: err instanceof Error ? err.message : "Couldn't complete the driver scan.",
       }));
       return false;
     } finally {
@@ -310,15 +310,15 @@ export function useDriverUpdates() {
         nodes: queue.map((n) => ({
           ...n,
           status: 'failed',
-          errorMessage: 'Requires Windows .EXE with UAC elevation',
+          errorMessage: 'Requires the PatchBay Windows desktop app',
         })),
         logs: [
-          'Browser preview sandbox detected.',
-          'Browsers cannot invoke Checkpoint-Computer, Windows Update Agent, SDIO, or pnputil.exe.',
-          'Run PatchBay-Setup-1.0.0.exe or PatchBay-Portable-1.0.0.exe on Windows to patch real drivers.',
+          'Web preview mode detected.',
+          "Web browsers can't install Windows drivers or create restore points.",
+          'Download and open the PatchBay Windows app to install driver updates on your PC.',
         ],
         error:
-          'Live driver installation cannot run in a web browser sandbox. Download and run the Windows PatchBay .exe so Windows Update Agent, SDIO, and pnputil.exe can request Administrator (UAC) permission.',
+          "Driver updates can't be installed from a web browser. Open the PatchBay Windows app to install updates safely with Windows administrator permission.",
       });
       return;
     }
@@ -338,14 +338,14 @@ export function useDriverUpdates() {
         nodes: queue.map((n) => ({
           ...n,
           status: 'failed',
-          errorMessage: 'Not a Windows Update / MS Catalog / SDIO package — use Install .INF or OEM Portal',
+          errorMessage: 'No automatic download available — use Manufacturer Website or Install from File',
         })),
         logs: [
-          'Selected driver(s) do not have a Windows Update, Microsoft Catalog, or SDIO DriverPack target.',
-          'Use "Install .INF" to deploy an extracted OEM driver package via pnputil.exe, or open OEM Portal.',
+          'No automatic download source was found for the selected driver(s).',
+          'Visit the Manufacturer Website to download the installer, or use "Install from File" if you already downloaded a driver.',
         ],
         error:
-          'No Windows Update, Microsoft Update Catalog, or SDIO DriverPack targets were found for the selected driver(s).',
+          'No automatic download was found for the selected driver(s). Try the Manufacturer Website link instead.',
       });
       return;
     }
@@ -358,7 +358,7 @@ export function useDriverUpdates() {
       stepSha256: 'pending',
       step3Pnputil: 'pending',
       nodes: queue,
-      logs: ['Requesting Windows Administrator (UAC) elevation...'],
+      logs: ['Asking Windows for permission — click Yes on the Windows prompt to continue...'],
     });
 
     const unsubscribe = window.electronAPI.onPatchProgress((evt: PatchProgressEvent) => {
@@ -462,8 +462,8 @@ export function useDriverUpdates() {
               ...n,
               status: 'failed',
               errorMessage: result.canceledByUser
-                ? 'UAC permission declined'
-                : result.error || 'Not executed',
+                ? 'Permission canceled'
+                : result.error || 'Did not run',
             };
           }
           return {
@@ -527,7 +527,7 @@ export function useDriverUpdates() {
       }
     } catch (err) {
       unsubscribe();
-      const msg = err instanceof Error ? err.message : 'Elevated driver installation failed.';
+      const msg = err instanceof Error ? err.message : "Driver installation couldn't finish.";
       setPipeline((prev) => ({
         ...prev,
         completed: true,
@@ -562,7 +562,7 @@ export function useDriverUpdates() {
         {
           id: `inf-${Date.now()}`,
           name: fileName,
-          busLane: 'PNPUTIL · LOCAL INF',
+          busLane: 'Local Driver File',
           infFile: fileName,
           status: res.success ? 'done' : 'failed',
           downloadUrl: '',
@@ -571,10 +571,9 @@ export function useDriverUpdates() {
         },
       ],
       logs: [
-        `Selected INF: ${res.infPath || fileName}`,
-        ...(res.sha256 ? [`Pre-UAC & Elevated SHA-256 Digest: ${res.sha256}`] : []),
-        'Command: pnputil.exe /add-driver "<file>" /install (UAC Elevated)',
-        res.output || res.error || 'Completed.',
+        `Selected file: ${res.infPath || fileName}`,
+        ...(res.sha256 ? [`Verified file fingerprint (SHA-256): ${res.sha256}`] : []),
+        res.output || res.error || 'Done.',
       ],
     });
 
@@ -615,14 +614,14 @@ export function useDriverUpdates() {
           infFile: n.infFile,
           status: 'failed',
           downloadUrl: n.downloadUrl,
-          errorMessage: 'Blocked: SHA-256 mismatch detected — review risk individually in Driver Details.',
+          errorMessage: 'Paused: file safety check failed — review this driver individually in Driver Details.',
         })),
         logs: [
-          'Batch patch halted: one or more staged drivers have a recorded SHA-256 hash mismatch.',
-          'Inspect each mismatched driver individually in Driver Details before proceeding.',
+          'Update paused: one or more selected drivers failed a previous file safety check.',
+          'Open each flagged driver individually to review the warning before continuing.',
         ],
         error:
-          'Batch patch blocked because all staged driver(s) have a SHA-256 mismatch. Review them individually in the inspector.',
+          'Update paused because the selected driver(s) failed a file safety check. Open each driver to review the warning.',
       });
       return;
     }

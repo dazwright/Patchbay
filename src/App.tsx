@@ -14,6 +14,7 @@ import React, { useState, useEffect } from 'react';
 import { TopTelemetryBar, type PatchBaySection } from './components/TopTelemetryBar';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useDriverUpdates } from './hooks/useDriverUpdates';
+import { useDriverHealth } from './hooks/useDriverHealth';
 import { DriverUpdatesView } from './features/updates/DriverUpdatesView';
 import { DriverHealthView } from './features/health/DriverHealthView';
 import { DiskCleanerView } from './features/disk/DiskCleanerView';
@@ -44,6 +45,12 @@ export default function App() {
   }, [activeSection]);
 
   const driverUpdates = useDriverUpdates();
+  const driverHealth = useDriverHealth(driverUpdates.drivers);
+
+  const handleJumpToDriver = (driverId: string) => {
+    driverUpdates.handleSelectLinkedDriver(driverId);
+    setActiveSection('updates');
+  };
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#070D14] text-slate-100 font-sans">
@@ -53,6 +60,7 @@ export default function App() {
         specs={driverUpdates.specs}
         outdatedCount={driverUpdates.outdatedNodes.length}
         stagedCount={driverUpdates.stagedNodes.length}
+        healthFaultCount={driverHealth.payload?.summary.faultingDeviceCount}
         isScanning={driverUpdates.isScanning}
         isCheckingSdio={driverUpdates.isCheckingSdio}
         isExecuting={driverUpdates.isExecuting}
@@ -68,10 +76,11 @@ export default function App() {
 
       {activeSection === 'health' && (
         <DriverHealthView
+          controller={driverHealth}
           specs={driverUpdates.specs}
           driverCount={driverUpdates.drivers.length}
-          isElectron={driverUpdates.isElectron}
           onJumpToUpdates={() => setActiveSection('updates')}
+          onJumpToDriver={handleJumpToDriver}
         />
       )}
 

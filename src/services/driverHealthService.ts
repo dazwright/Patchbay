@@ -227,7 +227,7 @@ export function getPreviewDriverHealthPayload(
     lookbackDays,
     status: 'preview',
     warnings: [
-      'Browser preview mode: showing simulated crash telemetry. Launch the PatchBay Windows desktop app for live WMI & Event Log diagnostics.',
+      'Preview mode: showing sample health data. Open the PatchBay Windows app to scan your actual PC.',
     ],
     summary: {
       stabilityScore: 75,
@@ -237,9 +237,9 @@ export function getPreviewDriverHealthPayload(
       tdrResetCount: 1,
       minidumpCount: 0,
       scoreDeductions: [
-        { reason: '1 critical Plug-and-Play device fault', points: 15 },
-        { reason: '1 Display TDR driver reset', points: 6 },
-        { reason: '1 Kernel-PnP / driver service load failure', points: 4 },
+        { reason: '1 device with a serious error', points: 15 },
+        { reason: '1 graphics freeze and recovery', points: 6 },
+        { reason: '1 driver failed to start', points: 4 },
       ],
     },
     faultingDevices: [
@@ -252,9 +252,9 @@ export function getPreviewDriverHealthPayload(
         infName: networkDriver?.infFile || 'oem14.inf',
         status: 'Error',
         errorCode: 10,
-        errorSummary: 'This device cannot start (Code 10).',
+        errorSummary: "This device couldn't start (Code 10).",
         remediationHint:
-          'Try restarting the device, updating to a newer WHQL driver, or rolling back a recent change.',
+          'Try restarting the device, installing a newer driver update, or undoing a recent change.',
         severity: 'critical',
       },
     ],
@@ -268,7 +268,7 @@ export function getPreviewDriverHealthPayload(
         level: 'warning',
         driverHint: 'nvlddmkm.sys',
         deviceId: displayDriver?.hardwareId,
-        summary: 'Display driver nvlddmkm.sys stopped responding and recovered (TDR reset).',
+        summary: 'Graphics driver nvlddmkm.sys froze briefly and recovered.',
         rawMessage:
           'Display driver nvlddmkm stopped responding and has successfully recovered.',
       },
@@ -281,7 +281,7 @@ export function getPreviewDriverHealthPayload(
         level: 'warning',
         driverHint: 'WudfRd',
         deviceId: networkDriver?.hardwareId || 'PCI\\VEN_8086&DEV_15F3&SUBSYS_00008086&REV_03',
-        summary: 'Kernel-PnP event 219 reported a driver load/start issue for WudfRd.',
+        summary: 'Windows had trouble starting a driver (WudfRd).',
         rawMessage:
           'The driver \\Driver\\WudfRd failed to load for the device PCI\\VEN_8086&DEV_15F3&SUBSYS_00008086&REV_03.',
       },
