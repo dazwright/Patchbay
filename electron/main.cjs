@@ -28,6 +28,7 @@ const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { execFile, spawn } = require('child_process');
 const sdio = require('./sdio.cjs');
+const driverHealth = require('./driverHealth.cjs');
 const {
   BROWSER_UA,
   resilientFetch,
@@ -1534,39 +1535,25 @@ ipcMain.handle('run-winget-upgrade', async (_event, command) => {
 });
 
 // ---------------------------------------------------------------------------
-// IPC Handlers: Section 2 (Driver Health) & Section 3 (Disk Usage) Stubs
-// Implemented in Phase 1 (`electron/driverHealth.cjs`) & Phase 2 (`electron/diskCleaner.cjs`).
+// IPC Handlers: Section 2 (Driver Health & Stability Diagnostics)
 // ---------------------------------------------------------------------------
 
 ipcMain.handle('scan-driver-health', async (_event, opts = {}) => {
-  const lookbackDays =
-    typeof opts?.lookbackDays === 'number' && opts.lookbackDays > 0 ? opts.lookbackDays : 30;
-  return {
-    scannedAt: new Date().toISOString(),
-    lookbackDays,
-    status: 'not_implemented',
-    warnings: ['Driver Health engine (electron/driverHealth.cjs) is scheduled for Phase 1.'],
-    summary: {
-      stabilityScore: 100,
-      status: 'healthy',
-      faultingDeviceCount: 0,
-      crashEventCount: 0,
-      tdrResetCount: 0,
-      minidumpCount: 0,
-      scoreDeductions: [],
-    },
-    faultingDevices: [],
-    crashEvents: [],
-    minidumps: [],
-  };
+  return driverHealth.scanDriverHealth({
+    lookbackDays: opts?.lookbackDays,
+  });
 });
 
-ipcMain.handle('restart-pnp-device', async (_event, deviceId) => ({
-  success: false,
-  deviceId: typeof deviceId === 'string' ? deviceId : '',
-  message: 'Device restart handler is not yet implemented.',
-  error: 'NOT_IMPLEMENTED',
-}));
+ipcMain.handle('restart-pnp-device', async (_event, deviceId) => {
+  return driverHealth.restartPnpDevice(deviceId, {
+    runElevatedScript: runElevatedPowerShellScript,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// IPC Handlers: Section 3 (Disk Usage & Safe Cleaner) Stubs
+// Implemented in Phase 2 (`electron/diskCleaner.cjs`).
+// ---------------------------------------------------------------------------
 
 ipcMain.handle('scan-disk-usage', async () => ({
   scannedAt: new Date().toISOString(),

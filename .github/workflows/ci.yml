@@ -38,6 +38,7 @@ jobs:
           node -c electron/main.cjs
           node -c electron/preload.cjs
           node -c electron/sdio.cjs
+          node -c electron/driverHealth.cjs
 
       - name: TypeScript type check
         run: npm run lint
