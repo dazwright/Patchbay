@@ -1,26 +1,93 @@
 /**
- * @fileoverview Section 3 shell scaffold: Disk Usage & Safe Cleaner.
+ * @fileoverview Section 03 view: Disk Usage & Safe Cleaner.
  *
- * Wired to the locked `src/types/disk.ts` + `window.electronAPI.scanDiskUsage` /
- * `runDiskCleanup` contract in Phase 0; full allowlisted cleaner backend
- * (`electron/diskCleaner.cjs`) and interactive storage UI are built in Phase 2.
+ * Displays live drive capacity metrics, strictly allowlisted cleanup categories
+ * with per-item Driver Store & SDIO inspection, preview-first dry-run & safety
+ * confirmation modal, and read-only folder size exploration powered by
+ * `useDiskCleaner` (`electron/diskCleaner.cjs`).
  */
 
-import React from 'react';
-import { ArrowLeft, FolderTree, HardDrive, Lock, ShieldAlert, Trash2 } from 'lucide-react';
-import { SystemSpecs } from '../../types/driver';
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  FolderTree,
+  HardDrive,
+  RotateCw,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
+import type { SystemSpecs } from '../../types/driver';
+import type { DiskCleanerController } from '../../hooks/useDiskCleaner';
+import { DriveVolumesCard } from './DriveVolumesCard';
+import { CleanupCategoriesPanel } from './CleanupCategoriesPanel';
+import { FolderUsagePanel } from './FolderUsagePanel';
+import { CleanupPreviewModal } from './CleanupPreviewModal';
+import { CleanupResultBanner } from './CleanupResultBanner';
+
+type DiskSubTab = 'cleanup' | 'folders';
 
 interface DiskCleanerViewProps {
+  controller: DiskCleanerController;
   specs: SystemSpecs;
   onJumpToUpdates: () => void;
 }
 
-export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({ specs, onJumpToUpdates }) => {
+export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
+  controller,
+  specs,
+  onJumpToUpdates,
+}) => {
+  const {
+    isElectron,
+    payload,
+    isScanning,
+    scanError,
+    selectedCategoryIds,
+    selectedItemIds,
+    selectionSummary,
+    folderUsage,
+    analyzingFolderPath,
+    isAnalyzingFolder,
+    folderError,
+    isDryRunning,
+    isCleaning,
+    progressEvents,
+    lastDryRunResult,
+    lastCleanupResult,
+    runDiskScan,
+    toggleCategory,
+    toggleCategoryItem,
+    selectSafeDefaults,
+    clearSelection,
+    analyzeFolder,
+    runDryRun,
+    executeCleanup,
+    clearCleanupResults,
+  } = controller;
+
+  const [activeTab, setActiveTab] = useState<DiskSubTab>('cleanup');
+  const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
+
+  const categories = payload?.categories ?? [];
+  const volumes = payload?.volumes ?? [];
+  const warnings = payload?.warnings ?? [];
+
+  const handleInspectDrive = (driveRoot: string) => {
+    setActiveTab('folders');
+    void analyzeFolder(driveRoot, 2);
+  };
+
+  const handleConfirmCleanup = async () => {
+    setConfirmOpen(false);
+    await executeCleanup();
+  };
+
   return (
-    <main className="flex-1 min-h-0 overflow-y-auto cad-grid-bg p-6 lg:p-8">
-      <div className="max-w-5xl mx-auto space-y-6">
-        {/* Header card */}
-        <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-6">
+    <main className="flex-1 min-h-0 overflow-y-auto cad-grid-bg p-5 lg:p-7">
+      <div className="max-w-6xl mx-auto space-y-5">
+        {/* Section Header */}
+        <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2">
               <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
@@ -30,23 +97,36 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({ specs, onJumpT
               <h1 className="text-xl font-bold tracking-tight text-white">
                 Free Up Disk Space
               </h1>
-              <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
-                See what&apos;s taking up space on your drives and safely remove temporary files and
-                old driver backups. You&apos;ll always see a preview before anything is deleted.
+              <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+                See what&apos;s taking up room on your drives and safely remove temporary files,
+                caches, and old unused driver backups. You can preview every cleanup before
+                anything is deleted.
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={onJumpToUpdates}
-              className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Drivers</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isScanning || isCleaning || isDryRunning}
+                onClick={() => void runDiskScan()}
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 disabled:opacity-50 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <RotateCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+                <span>{isScanning ? 'Scanning...' : 'Scan Again'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onJumpToUpdates}
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Drivers</span>
+              </button>
+            </div>
           </div>
 
-          <div className="mt-5 pt-4 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-400">
+          <div className="mt-4 pt-3 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-slate-400">
             <span>
               System: <strong className="text-slate-100">{specs.osBuild}</strong>
             </span>
@@ -55,56 +135,148 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({ specs, onJumpT
               <strong className="text-[#34D399]">Approved junk folders only</strong>
             </span>
             <span>
-              Status:{' '}
-              <strong className="text-[#38BDF8]">Coming soon</strong>
+              Mode:{' '}
+              <strong className={isElectron ? 'text-[#34D399]' : 'text-[#FBBF24]'}>
+                {isElectron ? 'Safe preview-first cleaner' : 'Web preview'}
+              </strong>
             </span>
           </div>
         </section>
 
-        {/* Planned Features */}
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 p-5 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#38BDF8]">
-              <Trash2 className="w-4 h-4" />
-              <span>Old Driver Backups</span>
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Finds old, unused copies of drivers that Windows keeps around after updates so you
-              can safely reclaim storage space.
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 p-5 space-y-2">
+        {/* Warnings / Notices */}
+        {warnings.length > 0 && (
+          <section
+            role="status"
+            className="rounded-lg border border-[#FBBF24]/35 bg-[#FBBF24]/8 px-4 py-3 space-y-1.5"
+          >
             <div className="flex items-center gap-2 text-xs font-semibold text-[#FBBF24]">
-              <FolderTree className="w-4 h-4" />
-              <span>Storage Breakdown</span>
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>Scan Notes</span>
             </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Shows which drives and folders are taking up the most room on your PC alongside safe
-              cleanup categories.
-            </p>
+            <ul className="list-disc pl-5 text-xs text-slate-300 space-y-1">
+              {warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {/* Fatal Scan Error */}
+        {scanError && (
+          <section
+            role="alert"
+            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center gap-2.5 text-xs text-rose-200"
+          >
+            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{scanError}</span>
+          </section>
+        )}
+
+        {/* Live Progress / Dry-Run Preview / Cleanup Result Banner */}
+        <CleanupResultBanner
+          isDryRunning={isDryRunning}
+          isCleaning={isCleaning}
+          progressEvents={progressEvents}
+          lastDryRunResult={lastDryRunResult}
+          lastCleanupResult={lastCleanupResult}
+          onDismiss={clearCleanupResults}
+        />
+
+        {/* Drive Capacity & Reclaimable Space Overview */}
+        <DriveVolumesCard
+          payload={payload}
+          selectionSummary={selectionSummary}
+          isScanning={isScanning}
+          onInspectDrive={handleInspectDrive}
+        />
+
+        {/* Tabbed Storage Workspace */}
+        <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 overflow-hidden">
+          <div
+            role="tablist"
+            aria-label="Disk cleanup views"
+            className="flex overflow-x-auto whitespace-nowrap border-b border-sky-500/20 bg-[#070D14]/80 px-3 pt-2 gap-1 text-xs"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'cleanup'}
+              onClick={() => setActiveTab('cleanup')}
+              className={`px-3.5 py-2.5 inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+                activeTab === 'cleanup'
+                  ? 'border-[#38BDF8] text-[#38BDF8] font-semibold bg-[#0A131F]'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Cleanup Categories</span>
+              <span className="px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border border-sky-500/25 bg-[#070D14] text-slate-300">
+                {categories.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'folders'}
+              onClick={() => setActiveTab('folders')}
+              className={`px-3.5 py-2.5 inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+                activeTab === 'folders'
+                  ? 'border-[#38BDF8] text-[#38BDF8] font-semibold bg-[#0A131F]'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <FolderTree className="w-3.5 h-3.5" />
+              <span>Folder Breakdown</span>
+            </button>
           </div>
 
-          <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/90 p-5 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#34D399]">
-              <Lock className="w-4 h-4" />
-              <span>Built-In Safety Checks</span>
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Only safe, pre-approved folders can be cleaned. You&apos;ll see exactly how much space
-              will be freed first, and files currently in use are safely skipped.
-            </p>
-          </div>
-        </section>
+          <div className="p-4 sm:p-5">
+            {activeTab === 'cleanup' && (
+              <CleanupCategoriesPanel
+                categories={categories}
+                selectedCategoryIds={selectedCategoryIds}
+                selectedItemIds={selectedItemIds}
+                selectionSummary={selectionSummary}
+                isScanning={isScanning}
+                isDryRunning={isDryRunning}
+                isCleaning={isCleaning}
+                onToggleCategory={toggleCategory}
+                onToggleItem={toggleCategoryItem}
+                onSelectSafeDefaults={selectSafeDefaults}
+                onClearSelection={clearSelection}
+                onRunDryRun={() => void runDryRun()}
+                onOpenConfirmModal={() => setConfirmOpen(true)}
+              />
+            )}
 
-        <section className="rounded-lg border border-sky-500/20 bg-[#0A131F]/80 p-4 flex items-center gap-3 text-xs text-slate-300">
-          <ShieldAlert className="w-4 h-4 text-[#38BDF8] shrink-0" />
-          <span>
-            Disk Cleanup is coming in an upcoming update. Check back soon to scan your drives and
-            free up space safely.
-          </span>
+            {activeTab === 'folders' && (
+              <FolderUsagePanel
+                volumes={volumes}
+                folderUsage={folderUsage}
+                analyzingFolderPath={analyzingFolderPath}
+                isAnalyzingFolder={isAnalyzingFolder}
+                folderError={folderError}
+                onAnalyzeFolder={(rootPath, maxDepth) => void analyzeFolder(rootPath, maxDepth)}
+              />
+            )}
+          </div>
         </section>
       </div>
+
+      {/* Preview-First Confirmation Modal */}
+      <CleanupPreviewModal
+        open={confirmOpen}
+        isElectron={isElectron}
+        categories={categories}
+        selectedCategoryIds={selectedCategoryIds}
+        selectedItemIds={selectedItemIds}
+        selectionSummary={selectionSummary}
+        dryRunResult={lastDryRunResult}
+        isCleaning={isCleaning}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={() => void handleConfirmCleanup()}
+      />
     </main>
   );
 };
