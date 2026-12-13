@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 const require = createRequire(import.meta.url);
 const driverHealth = require('../../electron/driverHealth.cjs');
 const diskCleaner = require('../../electron/diskCleaner.cjs');
+const appManager = require('../../electron/appManager.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -72,6 +73,50 @@ function extractAllPowerShellScripts(): Array<{ name: string; script: string }> 
         crashSystemDirs: ['C:\\Windows\\Minidump'],
         windowsUpdateDirs: ['C:\\Windows\\SoftwareDistribution\\Download'],
         staleDriverItems: [{ id: 'oem12.inf', publishedInfName: 'oem12.inf', sizeBytes: 1024 }],
+      }),
+    },
+    {
+      name: 'appManager.cjs::buildAppScanPowerShellScript',
+      script: appManager.buildAppScanPowerShellScript(),
+    },
+    {
+      name: 'appManager.cjs::buildRestorePointPowerShellScript',
+      script: appManager.buildRestorePointPowerShellScript('C:\\Temp\\rp.json'),
+    },
+    {
+      name: 'appManager.cjs::buildUninstallStepPowerShellScript(msiexec)',
+      script: appManager.buildUninstallStepPowerShellScript({
+        resultJsonPath: 'C:\\Temp\\step.json',
+        method: 'msiexec',
+        msiProductCode: '{12345678-1234-1234-1234-1234567890AB}',
+        silent: true,
+      }),
+    },
+    {
+      name: 'appManager.cjs::buildUninstallStepPowerShellScript(winget)',
+      script: appManager.buildUninstallStepPowerShellScript({
+        resultJsonPath: 'C:\\Temp\\step.json',
+        method: 'winget',
+        wingetId: 'Google.Chrome',
+        silent: true,
+      }),
+    },
+    {
+      name: 'appManager.cjs::buildUninstallStepPowerShellScript(appx)',
+      script: appManager.buildUninstallStepPowerShellScript({
+        resultJsonPath: 'C:\\Temp\\step.json',
+        method: 'appx',
+        appxPackageFullName: 'Microsoft.BingNews_4.55.62231.0_x64__8wekyb3d8bbwe',
+      }),
+    },
+    {
+      name: 'appManager.cjs::buildUninstallStepPowerShellScript(uninstaller)',
+      script: appManager.buildUninstallStepPowerShellScript({
+        resultJsonPath: 'C:\\Temp\\step.json',
+        method: 'uninstaller',
+        exePath: 'C:\\Program Files\\ExampleApp\\unins000.exe',
+        args: '/VERYSILENT /NORESTART',
+        silent: true,
       }),
     },
   ];
