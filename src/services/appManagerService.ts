@@ -25,10 +25,16 @@ export type AppQuickFilter = 'all' | 'bloatware' | 'large' | 'store' | 'runtimes
 /** Sortable table columns in `AppListTable`. */
 export type AppSortField = 'name' | 'size' | 'installDate' | 'safety';
 
+/** Column sort direction used by `AppListTable` and {@link filterAndSortApps}. */
 export type SortDirection = 'asc' | 'desc';
 
+/** Minimum estimated disk footprint (500 MB) required to match the `large` quick filter. */
 const LARGE_APP_THRESHOLD_BYTES = 500 * 1024 * 1024; // 500 MB
 
+/**
+ * Ascending safety-sort priority: surfaces easiest-to-remove bloatware first and
+ * keeps protected Windows system apps pinned to the bottom.
+ */
 const SAFETY_SORT_WEIGHT: Record<AppSafetyTier, number> = {
   bloatware_oem: 1,
   safe_to_remove: 2,
@@ -170,6 +176,7 @@ export function correlateAppsWithDrivers(
     if (!hint && app.safetyTier !== 'driver_suite') return app;
 
     const searchToken = hint || app.publisher.split(/\s+/)[0]?.toLowerCase() || '';
+    // Ignore 1–2 char tokens (e.g. "HP") to avoid accidental substring matches across unrelated drivers.
     if (searchToken.length < 3) return app;
 
     const matched = drivers.find((d) => {

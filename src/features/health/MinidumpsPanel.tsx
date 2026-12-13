@@ -5,18 +5,12 @@
 import React from 'react';
 import { CheckCircle2, FileWarning } from 'lucide-react';
 import type { MinidumpEntry } from '../../types/health';
+import { formatBytes } from '../../services/diskCleanerService';
 
 /** Props for {@link MinidumpsPanel}. */
 interface MinidumpsPanelProps {
   minidumps: MinidumpEntry[];
   lookbackDays: number;
-}
-
-/** Formats a minidump file size in bytes into B / KB / MB for table display. */
-function formatBytes(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
 }
 
 /** Formats a minidump last-modified ISO timestamp into a readable local date/time string. */

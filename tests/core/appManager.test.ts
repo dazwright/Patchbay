@@ -18,6 +18,7 @@ const require = createRequire(import.meta.url);
 const kb = require('../../electron/appKnowledgeBase.cjs');
 const appManager = require('../../electron/appManager.cjs');
 
+// Reset module-level in-memory app & leftover scan caches so tests stay isolated.
 afterEach(() => {
   appManager.__setTestCaches();
 });

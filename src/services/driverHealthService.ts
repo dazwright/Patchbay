@@ -17,6 +17,10 @@ import type {
   MinidumpEntry,
 } from '../types/health';
 
+import { extractBaseHardwareId } from './hwidUtils';
+
+export { extractBaseHardwareId };
+
 export const HEALTH_LOOKBACK_OPTIONS = [7, 30, 90] as const;
 
 export type ActionPriority = 'critical' | 'recommended' | 'monitor';
@@ -69,30 +73,6 @@ export interface HealthActionItem {
   showDeviceManager?: boolean;
   showSystemProtection?: boolean;
   ignoreRule?: NewIgnoredHealthRule;
-}
-
-const RE_PCI_BASE = /^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/i;
-const RE_HDA_BASE = /^(HDAUDIO\\FUNC_01&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/i;
-const RE_USB_BASE = /^(USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})/i;
-const RE_VEN_DEV = /(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|VID_[0-9A-F]{4}&PID_[0-9A-F]{4})/i;
-
-/**
- * Extracts a canonical uppercase base Hardware ID (`PCI\VEN_...&DEV_...`,
- * `USB\VID_...&PID_...`, `HDAUDIO\...`) for resilient cross-matching between
- * PnP instance IDs and WMI signed driver records.
- */
-export function extractBaseHardwareId(rawId?: string): string {
-  if (!rawId) return '';
-  const upper = rawId.toUpperCase().trim();
-  const pci = RE_PCI_BASE.exec(upper);
-  if (pci) return pci[1];
-  const hda = RE_HDA_BASE.exec(upper);
-  if (hda) return hda[1];
-  const usb = RE_USB_BASE.exec(upper);
-  if (usb) return usb[1];
-  const venDev = RE_VEN_DEV.exec(upper);
-  if (venDev) return venDev[1];
-  return upper.split('&SUBSYS_')[0].split('&REV_')[0];
 }
 
 function normalizeToken(value?: string): string {

@@ -20,6 +20,7 @@ import type { AppLeftoverCleanupResult, LeftoverCandidate } from '../../types/ap
 import { formatBytes } from '../../services/diskCleanerService';
 import { getLeftoverKindLabel } from '../../services/appManagerService';
 
+/** Props for {@link LeftoverReviewModal}. */
 interface LeftoverReviewModalProps {
   leftovers: LeftoverCandidate[];
   isCleaning: boolean;
@@ -28,6 +29,7 @@ interface LeftoverReviewModalProps {
   onClose: () => void;
 }
 
+/** Post-uninstall review dialog letting users selectively delete allowlisted leftover folders. */
 export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
   leftovers,
   isCleaning,
@@ -35,12 +37,15 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
   onCleanSelected,
   onClose,
 }) => {
+  // Pre-select all discovered leftovers by default; users can uncheck folders they want to keep.
   const [selectedIds, setSelectedIds] = useState<string[]>(() => leftovers.map((l) => l.id));
 
+  /** Toggles an individual leftover candidate's selection state. */
   const toggleId = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  // Total disk space that will be reclaimed by the currently checked leftover items.
   const selectedBytes = leftovers
     .filter((l) => selectedIds.includes(l.id))
     .reduce((sum, l) => sum + l.sizeBytes, 0);

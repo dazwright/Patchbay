@@ -16,6 +16,7 @@ import type { InstalledAppsScanPayload } from '../../src/types/apps';
 
 const MB = 1024 ** 2;
 
+/** Minimal system specs fixture passed into `InstalledAppsView`. */
 const sampleSpecs: SystemSpecs = {
   osName: 'Windows 11 Pro 64-bit',
   osBuild: 'Windows 11 Build 26100',
@@ -30,6 +31,7 @@ const sampleSpecs: SystemSpecs = {
   hardwareProbedViaBrowser: false,
 };
 
+/** Single NVIDIA driver node used to verify driver-suite cross-linking to Section 01. */
 const sampleDrivers: DriverItem[] = [
   {
     id: 'drv-nvidia-gpu',
@@ -57,6 +59,7 @@ const sampleDrivers: DriverItem[] = [
   },
 ];
 
+/** Representative scan payload covering bloatware, driver suites, runtimes, and Store apps. */
 const richAppsPayload: InstalledAppsScanPayload = {
   scannedAt: '2026-12-13T10:00:00.000Z',
   status: 'ok',
@@ -145,6 +148,7 @@ const richAppsPayload: InstalledAppsScanPayload = {
   ],
 };
 
+/** Test wrapper that wires the real `useInstalledApps` hook into `InstalledAppsView`. */
 function Harness({
   onJumpToUpdates = () => {},
   onJumpToDriver = () => {},

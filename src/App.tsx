@@ -56,12 +56,30 @@ export default function App() {
     }
   }, [activeSection]);
 
+  // Track which secondary tabs have been opened at least once so cold startup
+  // avoids spawning 4 parallel PowerShell/.NET processes simultaneously.
+  const [openedSections, setOpenedSections] = useState<Record<PatchBaySection, boolean>>(() => ({
+    updates: true,
+    health: activeSection === 'health',
+    disk: activeSection === 'disk',
+    apps: activeSection === 'apps',
+  }));
+
+  const handleSelectSection = (section: PatchBaySection) => {
+    setActiveSection(section);
+    setOpenedSections((prev) => (prev[section] ? prev : { ...prev, [section]: true }));
+  };
+
   // Keep all four section controllers mounted at root level so tab switching
-  // never discards live scan telemetry or cancels active background syncs.
+  // preserves scan telemetry, while deferring non-active tabs' first scan until opened.
   const driverUpdates = useDriverUpdates();
-  const driverHealth = useDriverHealth(driverUpdates.drivers);
-  const diskCleaner = useDiskCleaner();
-  const installedApps = useInstalledApps(driverUpdates.drivers);
+  const driverHealth = useDriverHealth(driverUpdates.correlationDrivers, {
+    autoScan: openedSections.health,
+  });
+  const diskCleaner = useDiskCleaner({ autoScan: openedSections.disk });
+  const installedApps = useInstalledApps(driverUpdates.correlationDrivers, {
+    autoScan: openedSections.apps,
+  });
 
   const reclaimableLabel =
     diskCleaner.payload && diskCleaner.payload.totalReclaimableBytes > 0
@@ -71,14 +89,14 @@ export default function App() {
   /** Cross-section deep link: selects a driver node in Section 01 and switches tabs. */
   const handleJumpToDriver = (driverId: string) => {
     driverUpdates.handleSelectLinkedDriver(driverId);
-    setActiveSection('updates');
+    handleSelectSection('updates');
   };
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#070D14] text-slate-100 font-sans">
       <TopTelemetryBar
         activeSection={activeSection}
-        onSelectSection={setActiveSection}
+        onSelectSection={handleSelectSection}
         specs={driverUpdates.specs}
         outdatedCount={driverUpdates.outdatedNodes.length}
         stagedCount={driverUpdates.stagedNodes.length}
@@ -104,8 +122,8 @@ export default function App() {
           controller={driverHealth}
           specs={driverUpdates.specs}
           driverCount={driverUpdates.drivers.length}
-          drivers={driverUpdates.drivers}
-          onJumpToUpdates={() => setActiveSection('updates')}
+          drivers={driverUpdates.correlationDrivers}
+          onJumpToUpdates={() => handleSelectSection('updates')}
           onJumpToDriver={handleJumpToDriver}
         />
       )}
@@ -114,7 +132,7 @@ export default function App() {
         <DiskCleanerView
           controller={diskCleaner}
           specs={driverUpdates.specs}
-          onJumpToUpdates={() => setActiveSection('updates')}
+          onJumpToUpdates={() => handleSelectSection('updates')}
         />
       )}
 
@@ -122,9 +140,9 @@ export default function App() {
         <InstalledAppsView
           controller={installedApps}
           specs={driverUpdates.specs}
-          onJumpToUpdates={() => setActiveSection('updates')}
+          onJumpToUpdates={() => handleSelectSection('updates')}
           onJumpToDriver={handleJumpToDriver}
-          onJumpToDisk={() => setActiveSection('disk')}
+          onJumpToDisk={() => handleSelectSection('disk')}
         />
       )}
 

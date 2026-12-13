@@ -3,7 +3,7 @@
  * DriverStore rollback / restore commands, and manual WMI JSON import.
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   RotateCcw,
@@ -55,6 +55,7 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
     isElectron && initialTab === 'wmi' ? 'sdio' : initialTab
   );
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [rawJson, setRawJson] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -87,11 +88,21 @@ export const RollbackAndWmiModal: React.FC<RollbackAndWmiModalProps> = ({
   const restorePointCmd = `Checkpoint-Computer -Description "PatchBay-Pre-${node.infFile}" -RestorePointType "APPLICATION_INSTALL"`;
   const wmiDumpCmd = `Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceName -ne $null } | Select-Object DeviceName, DriverVersion, DriverDate, Manufacturer, HardWareID, DeviceClass, InfName | ConvertTo-Json -Depth 2 | Set-Clipboard`;
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   /** Copies a PowerShell or winget snippet to the clipboard with transient visual confirmation. */
   const copyText = (key: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedCmd(key);
-    setTimeout(() => setCopiedCmd(null), 1800);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedCmd(null);
+    }, 1800);
   };
 
   /** Parses pasted PowerShell `Win32_PnPSignedDriver` JSON and loads it into Section 01. */

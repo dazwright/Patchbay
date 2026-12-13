@@ -198,7 +198,7 @@ export interface ElectronAPI {
     targets: InstallTargetSpec[];
     createRestorePoint: boolean;
   }) => Promise<InstallDriversResult>;
-  installLocalInf: () => Promise<InstallInfResult>;
+  installLocalInf: (opts?: { createRestorePoint?: boolean }) => Promise<InstallInfResult>;
   onPatchProgress: (cb: (event: PatchProgressEvent) => void) => () => void;
   getSdioStatus: () => Promise<SdioStatus>;
   setupSdio: (opts?: { syncIndexes?: boolean }) => Promise<SdioSetupResult>;

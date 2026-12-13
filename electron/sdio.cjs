@@ -30,16 +30,61 @@ const {
   collectFilesRecursive,
   verifyZipFileHeader,
   verify7zFileHeader,
+  verifyTorrentFileInteriorPieces,
   compareVersions,
   normalizeHwKey,
   baseHwKey,
   formatDriverDateIso,
+  readFileDeltaUtf8,
 } = require('./utils.cjs');
 
 const OFFICIAL_SDIO_PAGE = 'https://www.glenn.delahoy.com/snappy-driver-installer-origin/';
 const FALLBACK_SDIO_ZIP = 'https://www.glenn.delahoy.com/downloads/sdio/SDIO_2.0.8.891.zip';
 const TORRENT_MANIFEST_URL = 'https://www.glenn.delahoy.com/downloads/sdio/SDIO_Update.torrent';
 const DEFAULT_WEBSEED_BASE = 'https://www.glenn.delahoy.com/downloads/sdio/webseed/';
+
+/** Trusted HTTPS hosts allowed for SDIO binaries and WebSeed mirrors. */
+const TRUSTED_SDIO_HOSTS = ['www.glenn.delahoy.com', 'glenn.delahoy.com', 'sdi-tool.org', 'www.sdi-tool.org'];
+
+/**
+ * Checks whether a hostname belongs to an allowlisted official SDIO mirror.
+ *
+ * @param {string} hostname
+ * @returns {boolean}
+ */
+function isTrustedSdioHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return TRUSTED_SDIO_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+}
+
+/**
+ * Normalizes and filters WebSeed base URLs strictly to HTTPS on trusted SDIO hosts.
+ * Never retains plain `http://` fallback URLs or arbitrary third-party mirrors.
+ *
+ * @param {string[]} rawBases
+ * @returns {string[]}
+ */
+function filterTrustedWebSeedBases(rawBases) {
+  const out = [];
+  for (const raw of rawBases || []) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+    if (parsed.username || parsed.password) continue;
+    if (!isTrustedSdioHost(parsed.hostname)) continue;
+    parsed.protocol = 'https:';
+    const normalized = parsed.toString().endsWith('/') ? parsed.toString() : `${parsed.toString()}/`;
+    out.push(normalized);
+  }
+  return Array.from(new Set(out));
+}
 
 // Pre-compiled regular expressions for high-throughput SDIO index & devicelist parsing.
 const RE_STAR_INF_HEADER = /^\*\*(.+\.inf)\s*$/i;
@@ -207,19 +252,37 @@ async function downloadViaFetch(fetchFn, url, destPath, timeoutMs = 180000) {
 }
 
 /**
- * Fallback downloader on Windows using built-in `curl.exe` (with `--ssl-no-revoke`
- * for corporate TLS proxies) and PowerShell `Invoke-WebRequest` as a last resort.
+ * Fallback downloader on Windows using built-in `curl.exe` (strict HTTPS-only
+ * with TLS revocation checks intact) and PowerShell `Invoke-WebRequest` as a last resort.
  *
  * @param {string} url
  * @param {string} destPath
  */
 async function downloadViaWindowsNative(url, destPath) {
+  if (typeof url !== 'string' || !url.startsWith('https://')) {
+    throw new Error('Refused non-HTTPS download URL.');
+  }
   let curlErr = null;
   try {
     await new Promise((resolve, reject) => {
       execFile(
         'curl.exe',
-        ['-fsSL', '--retry', '2', '--connect-timeout', '15', '--ssl-no-revoke', '-A', BROWSER_UA, '-o', destPath, url],
+        [
+          '-fsSL',
+          '--proto',
+          '=https',
+          '--proto-redir',
+          '=https',
+          '--retry',
+          '2',
+          '--connect-timeout',
+          '15',
+          '-A',
+          BROWSER_UA,
+          '-o',
+          destPath,
+          url,
+        ],
         { windowsHide: true },
         (err, _out, stderr) => {
           if (err) reject(new Error((stderr || err.message || '').trim()));
@@ -328,43 +391,43 @@ async function downloadFileResilient(candidateUrls, destPath, validatorFn, logFn
 }
 
 /**
- * Downloads and parses the official `SDIO_Update.torrent` file to obtain HTTPS
- * WebSeed base URLs and the authoritative list of index (`.bin`) and DriverPack
- * (`.7z`) file paths + byte lengths.
+ * Downloads and parses the official `SDIO_Update.torrent` file to obtain trusted
+ * HTTPS-only WebSeed base URLs and the authoritative list of index (`.bin`) and
+ * DriverPack (`.7z`) file paths, byte offsets, lengths, and SHA-1 piece hashes.
  */
 async function fetchSdioWebSeedManifest() {
   const raw = await fetchBufferResilient(TORRENT_MANIFEST_URL, 15000);
   const meta = decodeBencode(raw);
   const torrentName = Buffer.isBuffer(meta?.info?.name) ? meta.info.name.toString('utf8') : 'SDIO_Update';
 
-  const baseCandidates = [];
-  const pushBase = (b) => {
-    if (!b) return;
-    const normalized = b.endsWith('/') ? b : `${b}/`;
-    // Upgrade upstream http:// webseed entries to https:// first so TLS is preferred.
-    if (normalized.startsWith('http://www.glenn.delahoy.com/')) {
-      baseCandidates.push(normalized.replace(/^http:\/\//i, 'https://'));
-    }
-    baseCandidates.push(normalized);
-  };
-
+  const rawCandidates = [];
   const rawUrlList = meta?.['url-list'];
   if (Array.isArray(rawUrlList)) {
     for (const u of rawUrlList) {
-      if (Buffer.isBuffer(u)) pushBase(u.toString('utf8'));
+      if (Buffer.isBuffer(u)) rawCandidates.push(u.toString('utf8'));
     }
   } else if (Buffer.isBuffer(rawUrlList)) {
-    pushBase(rawUrlList.toString('utf8'));
+    rawCandidates.push(rawUrlList.toString('utf8'));
   }
-  pushBase(DEFAULT_WEBSEED_BASE);
+  rawCandidates.push(DEFAULT_WEBSEED_BASE);
 
-  const webseedBases = Array.from(new Set(baseCandidates));
-  const files = (meta?.info?.files || []).map((f) => ({
-    relPath: (f.path || []).map((p) => (Buffer.isBuffer(p) ? p.toString('utf8') : String(p))).join('/'),
-    length: Number(f.length) || 0,
-  }));
+  const webseedBases = filterTrustedWebSeedBases(rawCandidates);
+  const pieceLength = Number(meta?.info?.['piece length']) || 0;
+  const piecesBuf = Buffer.isBuffer(meta?.info?.pieces) ? meta.info.pieces : null;
 
-  return { webseedBases, torrentName, files };
+  let runningOffset = 0;
+  const files = (meta?.info?.files || []).map((f) => {
+    const length = Number(f.length) || 0;
+    const entry = {
+      relPath: (f.path || []).map((p) => (Buffer.isBuffer(p) ? p.toString('utf8') : String(p))).join('/'),
+      length,
+      offset: runningOffset,
+    };
+    runningOffset += length;
+    return entry;
+  });
+
+  return { webseedBases, torrentName, pieceLength, piecesBuf, files };
 }
 
 /** Builds encoded WebSeed URLs for a manifest entry across all mirror bases. */
@@ -551,15 +614,21 @@ function getSdioStatus(app) {
   };
 }
 
-/** Scrapes the official SDIO release page for the latest ZIP download link. */
+/** Scrapes the official SDIO release page for the latest HTTPS ZIP download link. */
 async function resolveLatestSdioZipUrl() {
   try {
     const html = await fetchTextResilient(OFFICIAL_SDIO_PAGE, 9000);
     const match =
-      /https?:\/\/www\.glenn\.delahoy\.com\/downloads\/sdio\/SDIO_[^"'\s<>]+\.zip/i.exec(html) ||
-      /(\/downloads\/sdio\/SDIO_[^"'\s<>]+\.zip)/i.exec(html);
+      /https:\/\/www\.glenn\.delahoy\.com\/downloads\/sdio\/SDIO_[A-Za-z0-9._-]+\.zip/i.exec(html) ||
+      /(\/downloads\/sdio\/SDIO_[A-Za-z0-9._-]+\.zip)/i.exec(html);
     if (match) {
-      return match[0].startsWith('http') ? match[0] : `https://www.glenn.delahoy.com${match[1]}`;
+      const resolved = match[0].startsWith('https://')
+        ? match[0]
+        : `https://www.glenn.delahoy.com${match[1]}`;
+      const parsed = new URL(resolved);
+      if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'www.glenn.delahoy.com') {
+        return resolved;
+      }
     }
   } catch {
     // Fall back to known-good release archive URL.
@@ -591,24 +660,27 @@ function runSdioScript({ exePath, sdioDir, scriptLines, extraArgs = [], logDir, 
     });
 
     const seenOffsets = new Map();
+    const lineRemainders = new Map();
     const collectedLogs = [];
     let finished = false;
 
-    const pollLogs = () => {
+    const pollLogs = (flush = false) => {
       try {
         const logFiles = fs.readdirSync(usedLogDir).filter((f) => /\.(log|txt)$/i.test(f));
         for (const f of logFiles) {
           const full = path.join(usedLogDir, f);
-          const content = fs.readFileSync(full, 'utf8');
-          const prev = seenOffsets.get(full) || 0;
-          if (content.length > prev) {
-            const delta = content.slice(prev);
-            seenOffsets.set(full, content.length);
-            const lines = delta.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-            for (const line of lines) {
-              collectedLogs.push(line);
-              if (onLogLine) onLogLine(line);
-            }
+          const prevOffset = seenOffsets.get(full) || 0;
+          const { chunk, nextOffset } = readFileDeltaUtf8(full, prevOffset);
+          seenOffsets.set(full, nextOffset);
+          if (!chunk && !flush) continue;
+          const combined = (lineRemainders.get(full) || '') + chunk;
+          const parts = combined.split(/\r?\n/);
+          lineRemainders.set(full, flush ? '' : parts.pop() || '');
+          for (const rawLine of parts) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            collectedLogs.push(line);
+            if (onLogLine) onLogLine(line);
           }
         }
       } catch {
@@ -616,7 +688,7 @@ function runSdioScript({ exePath, sdioDir, scriptLines, extraArgs = [], logDir, 
       }
     };
 
-    const pollTimer = setInterval(pollLogs, 400);
+    const pollTimer = setInterval(() => pollLogs(false), 400);
     const killTimer = setTimeout(() => {
       if (!finished) {
         try {
@@ -631,7 +703,7 @@ function runSdioScript({ exePath, sdioDir, scriptLines, extraArgs = [], logDir, 
       finished = true;
       clearInterval(pollTimer);
       clearTimeout(killTimer);
-      pollLogs();
+      pollLogs(true);
       resolve({
         exitCode: typeof code === 'number' ? code : 1,
         logs: collectedLogs,
@@ -799,9 +871,23 @@ async function downloadDriverPackViaWebSeed(app, packName, fallbackDir, emitProg
   const targetDir = status.sdioDir ? path.join(status.sdioDir, 'drivers') : fallbackDir;
   fs.mkdirSync(targetDir, { recursive: true });
   const destPath = path.join(targetDir, safePackName);
+  const validatePackFile = (filePath) => {
+    if (!verify7zFileHeader(filePath, entry.length)) return false;
+    if (manifest.pieceLength > 0 && manifest.piecesBuf) {
+      const pieceCheck = verifyTorrentFileInteriorPieces(
+        filePath,
+        entry.offset,
+        entry.length,
+        manifest.pieceLength,
+        manifest.piecesBuf
+      );
+      if (!pieceCheck.ok) return false;
+    }
+    return true;
+  };
 
-  // Reuse already-cached archive if header and exact size are intact.
-  if (verify7zFileHeader(destPath, entry.length)) {
+  // Reuse already-cached archive only if header, exact size, and interior torrent SHA-1 pieces match.
+  if (validatePackFile(destPath)) {
     return destPath;
   }
 
@@ -818,7 +904,7 @@ async function downloadDriverPackViaWebSeed(app, packName, fallbackDir, emitProg
   await downloadFileResilient(
     urls,
     tmpPath,
-    (p) => verify7zFileHeader(p, entry.length),
+    validatePackFile,
     (m) => {
       if (emitProgress) emitProgress({ type: 'log', message: m });
     }
@@ -948,18 +1034,17 @@ async function autoCheckSdioPacks(app, emitProgress) {
   activeAutoCheckPromise = (async () => {
     try {
       const status = getSdioStatus(app);
+      // Security: Never silently download or execute a third-party SDIO binary on startup
+      // without explicit user opt-in via "Download Driver Library" or "Choose Existing Folder".
       if (!status.installed) {
-        if (emitProgress) {
-          emitProgress({
-            type: 'step',
-            message: 'Setting up the Extra Driver Library for the first time...',
-          });
-        }
-        const setupRes = await setupSdio(app, { syncIndexes: true, emitProgress });
         return {
-          ...setupRes,
-          newPacksFound: Boolean(setupRes.success && (setupRes.status?.indexCount || 0) > 0),
-          updatedIndexFiles: setupRes.updatedIndexFiles || [],
+          success: false,
+          newPacksFound: false,
+          updatedIndexFiles: [],
+          status,
+          logs: [
+            'Extra Driver Library (SDIO) is optional and not installed yet. Open Extra Driver Library to download it if needed.',
+          ],
         };
       }
       return await syncSdioIndexes(app, emitProgress);
@@ -1006,19 +1091,40 @@ async function setupSdio(app, { syncIndexes = true, emitProgress }) {
         (m) => log(m, false)
       );
 
-      log('Unpacking the Extra Driver Library...', true);
+      log('Verifying archive integrity and unpacking the Extra Driver Library...', true);
       await new Promise((resolve, reject) => {
         const safeZip = zipPath.replace(/'/g, "''");
         const safeDest = targetDir.replace(/'/g, "''");
+        // Inspect every ZIP entry for Zip Slip path traversal before extracting,
+        // then verify extracted SDIO binaries are not Authenticode-tampered/revoked.
+        const safeExtractScript = [
+          "$ErrorActionPreference = 'Stop'",
+          "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+          `$destFull = [System.IO.Path]::GetFullPath('${safeDest}')`,
+          "if (-not $destFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) { $destFull += [System.IO.Path]::DirectorySeparatorChar }",
+          `$zip = [System.IO.Compression.ZipFile]::OpenRead('${safeZip}')`,
+          "try {",
+          "  foreach ($entry in $zip.Entries) {",
+          "    $entryPath = [System.IO.Path]::GetFullPath((Join-Path $destFull $entry.FullName))",
+          "    if (-not $entryPath.StartsWith($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {",
+          "      throw \"Blocked unsafe archive path: $($entry.FullName)\"",
+          "    }",
+          "  }",
+          "} finally { $zip.Dispose() }",
+          `Expand-Archive -LiteralPath '${safeZip}' -DestinationPath '${safeDest}' -Force`,
+          `$exes = @(Get-ChildItem -LiteralPath '${safeDest}' -Filter 'SDIO*.exe' -Recurse -File -ErrorAction SilentlyContinue)`,
+          "foreach ($exe in $exes) {",
+          "  $sig = Get-AuthenticodeSignature -FilePath $exe.FullName -ErrorAction SilentlyContinue",
+          "  if ($sig -and ($sig.Status -eq 'HashMismatch' -or $sig.Status -eq 'NotTrusted')) {",
+          "    Remove-Item -LiteralPath $exe.FullName -Force -ErrorAction SilentlyContinue",
+          "    throw \"Blocked tampered or untrusted binary: $($exe.Name) ($($sig.Status))\"",
+          "  }",
+          "}",
+        ].join('\n');
+        const encoded = Buffer.from(safeExtractScript, 'utf16le').toString('base64');
         execFile(
           'powershell.exe',
-          [
-            '-NoProfile',
-            '-ExecutionPolicy',
-            'Bypass',
-            '-Command',
-            `Expand-Archive -Path '${safeZip}' -DestinationPath '${safeDest}' -Force`,
-          ],
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
           { windowsHide: true },
           (err, _out, stderr) => {
             try {
@@ -1174,7 +1280,6 @@ function parseHumanReadableIndexFile(filePath, packFilesSet, hwidFilter) {
   const packCached = packFilesSet.has(expectedPack.toLowerCase());
 
   const content = fs.readFileSync(filePath, 'utf8');
-  const lines = content.split(/\r?\n/);
 
   const entries = [];
   let currentInf = null;
@@ -1185,7 +1290,14 @@ function parseHumanReadableIndexFile(filePath, packFilesSet, hwidFilter) {
     }
   };
 
-  for (const rawLine of lines) {
+  // Iterate line slices in-place without allocating a full split() array of every line.
+  const len = content.length;
+  let pos = 0;
+  while (pos < len) {
+    let nl = content.indexOf('\n', pos);
+    if (nl === -1) nl = len;
+    const rawLine = content.slice(pos, nl);
+    pos = nl + 1;
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
@@ -1573,6 +1685,8 @@ module.exports = {
   // Pure helpers exported for deterministic offline unit tests in `tests/core/`.
   compareVersions,
   decodeBencode,
+  isTrustedSdioHost,
+  filterTrustedWebSeedBases,
   parseDeviceListText,
   parseHumanReadableIndexFile,
 };

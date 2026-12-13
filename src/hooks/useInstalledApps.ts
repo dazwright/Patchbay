@@ -23,6 +23,7 @@ import {
   runPreviewUninstallBlocked,
 } from '../services/appManagerService';
 
+/** Optional mount-time behavior flags for {@link useInstalledApps}. */
 export interface UseInstalledAppsOptions {
   /** When `true` (default), scans installed apps on mount. */
   autoScan?: boolean;
@@ -88,11 +89,14 @@ export function useInstalledApps(
     null
   );
 
+  // Monotonic scan token used to discard stale out-of-order scan responses.
   const scanSeqRef = useRef(0);
+  // Mirror latest system-apps toggle so callbacks read it without re-creating `runAppScan`.
   const includeSystemAppsRef = useRef(includeSystemApps);
   includeSystemAppsRef.current = includeSystemApps;
 
-  // Subscribe to streaming main-process uninstall and leftover cleanup events.
+  // Subscribe to streaming main-process uninstall and leftover cleanup events,
+  // capping the rolling ring buffer at 200 entries to keep rendering fast.
   useEffect(() => {
     if (!isElectron || !window.electronAPI?.onAppProgress) return;
     return window.electronAPI.onAppProgress((event) => {
@@ -140,15 +144,18 @@ export function useInstalledApps(
           result = getPreviewInstalledAppsPayload({ includeSystemApps: showSystem });
         }
 
+        // Drop response if a newer scan started while this IPC call was in flight.
         if (seq !== scanSeqRef.current) return null;
         if (!result || !Array.isArray(result.apps)) {
           setScanError('Installed apps scan returned an empty response.');
           return null;
         }
         setPayload(result);
+        // Preserve current inspector selection if the app still exists; otherwise pick the first row.
         setSelectedAppId((prev) =>
           prev && result.apps.some((a) => a.id === prev) ? prev : result.apps[0]?.id ?? null
         );
+        // Prune any queued IDs that were removed or hidden by the new scan.
         setQueuedAppIds((prev) => prev.filter((id) => result.apps.some((a) => a.id === id)));
         if (result.error) {
           setScanError(result.error);
@@ -178,12 +185,14 @@ export function useInstalledApps(
     [runAppScan]
   );
 
+  /** Toggles an app's membership in the sequential batch-uninstall queue. */
   const toggleQueueApp = useCallback((appId: string) => {
     setQueuedAppIds((prev) =>
       prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId]
     );
   }, []);
 
+  /** Empties the batch-uninstall queue without affecting the current inspector selection. */
   const clearQueue = useCallback(() => {
     setQueuedAppIds([]);
   }, []);
@@ -266,6 +275,7 @@ export function useInstalledApps(
         }
 
         setLastLeftoverResult(result);
+        // Keep failed/locked leftover items visible for retry, removing only completed ones.
         if (!dryRun && result.success) {
           const cleanedIds = new Set(
             result.outcomes.filter((o) => o.status === 'done').map((o) => o.leftoverId)
@@ -294,11 +304,13 @@ export function useInstalledApps(
     [isElectron]
   );
 
+  /** Clears pending post-uninstall leftover candidates and any prior cleanup report. */
   const dismissLeftovers = useCallback(() => {
     setPendingLeftovers([]);
     setLastLeftoverResult(null);
   }, []);
 
+  /** Resets the last uninstall/leftover results and live progress log buffer. */
   const clearResults = useCallback(() => {
     setLastUninstallResult(null);
     setLastLeftoverResult(null);
@@ -312,16 +324,19 @@ export function useInstalledApps(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoScan]);
 
+  // Enrich discovered apps with matching Section 01 driver IDs for cross-navigation.
   const apps = useMemo(
     () => correlateAppsWithDrivers(payload?.apps ?? [], drivers),
     [payload, drivers]
   );
 
+  // Resolve the currently inspected app, falling back to the first visible entry.
   const selectedApp = useMemo(
     () => apps.find((a) => a.id === selectedAppId) ?? apps[0] ?? null,
     [apps, selectedAppId]
   );
 
+  // Materialize queued IDs into full app records for the batch-uninstall confirm modal.
   const queuedApps = useMemo(
     () => apps.filter((a) => queuedAppIds.includes(a.id)),
     [apps, queuedAppIds]

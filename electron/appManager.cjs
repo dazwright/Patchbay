@@ -39,6 +39,11 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { classifyAndExplainApp } = require('./appKnowledgeBase.cjs');
+const {
+  normalizeComparePath,
+  hasUnsafePathSyntax: hasUnsafePathPattern,
+  execPowerShellEncoded,
+} = require('./utils.cjs');
 
 // ---------------------------------------------------------------------------
 // Constants & Protected Path Lists
@@ -48,7 +53,6 @@ const RE_GUID = /\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 const RE_SAFE_WINGET_ID = /^[A-Za-z0-9][A-Za-z0-9._\-+]{1,127}$/;
 const RE_SAFE_APPX_FULL_NAME = /^[A-Za-z0-9._\-+]{3,200}$/;
 const RE_DRIVE_ROOT = /^[a-zA-Z]:\\?$/;
-const RE_UNC_PATH = /^\\\\/;
 
 /**
  * Shared vendor root directory names under `%LOCALAPPDATA%`, `%APPDATA%`, or
@@ -113,6 +117,8 @@ const PROTECTED_SHARED_VENDOR_DIRS = new Set([
 ]);
 
 const MAX_LEFTOVER_WALK_ENTRIES = 100000;
+const MAX_CACHED_LEFTOVERS = 250;
+const LEFTOVER_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes
 
 // ---------------------------------------------------------------------------
 // Server-Side In-Memory Snapshot Cache & Sequential Mutex
@@ -130,6 +136,23 @@ let cachedAllInstallLocations = [];
 /** Module-level mutex preventing concurrent uninstall runs (avoids MSI mutex collisions). */
 let uninstallInProgress = false;
 
+/**
+ * Evicts expired or excess entries from `cachedLeftoversById` so dismissed or
+ * failed leftover records never accumulate unboundedly over a long session.
+ */
+function pruneLeftoversCache(nowMs = Date.now()) {
+  for (const [id, entry] of cachedLeftoversById.entries()) {
+    if (typeof entry?.cachedAt === 'number' && nowMs - entry.cachedAt > LEFTOVER_CACHE_TTL_MS) {
+      cachedLeftoversById.delete(id);
+    }
+  }
+  while (cachedLeftoversById.size > MAX_CACHED_LEFTOVERS) {
+    const oldestKey = cachedLeftoversById.keys().next().value;
+    if (oldestKey === undefined) break;
+    cachedLeftoversById.delete(oldestKey);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Normalization & ID Helpers
 // ---------------------------------------------------------------------------
@@ -144,21 +167,6 @@ let uninstallInProgress = false;
 function createOpaqueId(prefix, seed) {
   const digest = crypto.createHash('sha256').update(String(seed)).digest('hex').slice(0, 16);
   return `${prefix}_${digest}`;
-}
-
-/**
- * Normalizes a filesystem path for case-insensitive Windows comparison.
- *
- * @param {unknown} rawPath
- * @returns {string}
- */
-function normalizeComparePath(rawPath) {
-  if (!rawPath || typeof rawPath !== 'string') return '';
-  let normalized = path.resolve(rawPath).replace(/\//g, '\\');
-  if (normalized.length > 3 && normalized.endsWith('\\')) {
-    normalized = normalized.replace(/\\+$/, '');
-  }
-  return normalized.toLowerCase();
 }
 
 /**
@@ -688,22 +696,6 @@ function reconcileDiscoveredApps(input = {}) {
 // ---------------------------------------------------------------------------
 
 /**
- * Returns true if a path contains null bytes, `..` traversal segments, or UNC prefixes.
- *
- * @param {unknown} rawPath
- * @returns {boolean}
- */
-function hasUnsafePathPattern(rawPath) {
-  if (typeof rawPath !== 'string') return true;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return true;
-  if (RE_UNC_PATH.test(trimmed)) return true;
-  const segments = trimmed.replace(/\//g, '\\').split('\\');
-  if (segments.some((seg) => seg === '..')) return true;
-  return false;
-}
-
-/**
  * Validates that a candidate leftover directory or Start Menu shortcut is strictly
  * allowlisted, non-protected, non-symlink, and does not overlap any other installed
  * application's `installLocation`.
@@ -992,6 +984,7 @@ function buildRestorePointPowerShellScript(resultJsonPath) {
     "$status = 'failed'",
     "$msg = ''",
     "try {",
+    '  Enable-ComputerRestore -Drive "$env:SystemDrive\\" -ErrorAction SilentlyContinue',
     "  Checkpoint-Computer -Description 'PatchBay App Uninstall' -RestorePointType 'APPLICATION_UNINSTALL' -ErrorAction Stop",
     "  $status = 'created'",
     "  $msg = 'Created Windows System Restore point before uninstalling.'",
@@ -1425,28 +1418,27 @@ function deleteVerifiedPathSafe(targetPath) {
 // Async Process Runners
 // ---------------------------------------------------------------------------
 
+/**
+ * Executes a PowerShell script via UTF-16LE Base64 `-EncodedCommand` so arbitrary
+ * paths or Unicode app names cannot break shell quoting. Never rejects; callers
+ * inspect the returned `{ error, stdout, stderr }` tuple.
+ *
+ * @param {string} script
+ * @param {number} [timeoutMs=45000]
+ * @returns {Promise<{ error: Error | null, stdout: string, stderr: string }>}
+ */
 function runPowerShellEncoded(script, timeoutMs = 45000) {
-  return new Promise((resolve) => {
-    const encoded = Buffer.from(script, 'utf16le').toString('base64');
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-      {
-        windowsHide: true,
-        timeout: timeoutMs,
-        maxBuffer: 24 * 1024 * 1024,
-      },
-      (error, stdout, stderr) => {
-        resolve({
-          error,
-          stdout: (stdout || '').replace(/^\uFEFF/, '').trim(),
-          stderr: (stderr || '').trim(),
-        });
-      }
-    );
-  });
+  return execPowerShellEncoded(script, { timeoutMs, maxBuffer: 24 * 1024 * 1024 });
 }
 
+/**
+ * Runs `winget list` non-interactively to enrich Win32/Store apps with Winget
+ * package IDs. Gracefully degrades to `{ available: false, entries: [] }` on
+ * systems where App Installer / `winget.exe` is absent or timed out.
+ *
+ * @param {number} [timeoutMs=15000]
+ * @returns {Promise<{ available: boolean, entries: Array<{ name: string, id: string, version: string, source: string }> }>}
+ */
 function runWingetList(timeoutMs = 15000) {
   return new Promise((resolve) => {
     execFile(
@@ -1557,12 +1549,13 @@ async function scanInstalledApps(opts = {}) {
     includeSystemApps,
   });
 
-  // Update server-side snapshot cache atomically.
+  // Update server-side snapshot cache atomically and prune expired leftover entries.
   cachedAppsById.clear();
   for (const rec of reconciled.serverRecords) {
     cachedAppsById.set(rec.id, rec);
   }
   cachedAllInstallLocations = reconciled.allInstallLocations;
+  pruneLeftoversCache();
 
   const bloatwareCount = reconciled.publicApps.filter((a) => a.safetyTier === 'bloatware_oem').length;
   const totalEstimatedBytes = reconciled.publicApps.reduce(
@@ -1827,13 +1820,16 @@ async function uninstallApps(request = {}, runtimeOpts = {}) {
           },
           { activeInstallLocations: cachedAllInstallLocations }
         );
+        const cachedAt = Date.now();
         for (const lft of leftovers) {
           cachedLeftoversById.set(lft.candidate.id, {
             ...lft,
+            cachedAt,
             uninstalledAppInstallLocation: rec.installLocation,
           });
           aggregatedLeftovers.push(lft.candidate);
         }
+        pruneLeftoversCache(cachedAt);
         log(
           'leftover_scan',
           leftovers.length > 0

@@ -14,6 +14,7 @@ import {
   type SortDirection,
 } from '../../services/appManagerService';
 
+/** Props for {@link AppListTable}. */
 interface AppListTableProps {
   apps: InstalledAppItem[];
   selectedAppId: string | null;
@@ -25,6 +26,7 @@ interface AppListTableProps {
   onChangeSort: (field: AppSortField) => void;
 }
 
+/** Sortable CAD data table rendering discovered apps with queue selection and safety badges. */
 export const AppListTable: React.FC<AppListTableProps> = ({
   apps,
   selectedAppId,
@@ -35,6 +37,7 @@ export const AppListTable: React.FC<AppListTableProps> = ({
   onToggleQueue,
   onChangeSort,
 }) => {
+  /** Renders the active sort direction chevron when `field` is the current sort column. */
   const renderSortIcon = (field: AppSortField) => {
     if (sortField !== field) return null;
     return sortDir === 'asc' ? (
@@ -130,6 +133,7 @@ export const AppListTable: React.FC<AppListTableProps> = ({
                   <td
                     className="py-2.5 pl-3 pr-2 align-middle"
                     onClick={(e) => {
+                      // Prevent checkbox clicks from bubbling to the row and changing inspector selection.
                       e.stopPropagation();
                       onToggleQueue(app.id);
                     }}

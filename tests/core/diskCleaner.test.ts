@@ -839,4 +839,28 @@ describe('src/services/diskCleanerService.ts renderer helpers', () => {
     const folderTree = getPreviewFolderUsage('C:\\');
     expect(folderTree.children && folderTree.children.length).toBeGreaterThan(0);
   });
+
+  it('measureDirectorySafeAsync matches synchronous measureDirectorySafe accounting', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-async-measure-'));
+    try {
+      const subA = path.join(tmpRoot, 'alpha');
+      const subB = path.join(tmpRoot, 'beta', 'nested');
+      fs.mkdirSync(subA, { recursive: true });
+      fs.mkdirSync(subB, { recursive: true });
+      fs.writeFileSync(path.join(tmpRoot, 'root.tmp'), Buffer.alloc(128, 1));
+      fs.writeFileSync(path.join(subA, 'a.log'), Buffer.alloc(512, 2));
+      fs.writeFileSync(path.join(subB, 'b.bin'), Buffer.alloc(1024, 3));
+
+      const syncRes = diskCleaner.measureDirectorySafe(tmpRoot);
+      const asyncRes = await diskCleaner.measureDirectorySafeAsync(tmpRoot);
+
+      expect(asyncRes.bytes).toBe(syncRes.bytes);
+      expect(asyncRes.itemCount).toBe(syncRes.itemCount);
+      expect(asyncRes.bytes).toBe(128 + 512 + 1024);
+      expect(asyncRes.itemCount).toBe(3);
+      expect(asyncRes.truncated).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

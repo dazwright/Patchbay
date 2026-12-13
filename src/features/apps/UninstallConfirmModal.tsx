@@ -27,6 +27,7 @@ import type {
 import { formatBytes } from '../../services/diskCleanerService';
 import { getSafetyTierMeta } from '../../services/appManagerService';
 
+/** Props for {@link UninstallConfirmModal}. */
 interface UninstallConfirmModalProps {
   apps: InstalledAppItem[];
   isElectron: boolean;
@@ -38,6 +39,10 @@ interface UninstallConfirmModalProps {
   onClose: () => void;
 }
 
+/**
+ * Safety-gated confirmation modal shown before any single or batch uninstall runs.
+ * Enforces explicit Expert acknowledgement whenever a protected Windows package is included.
+ */
 export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
   apps,
   isElectron,
@@ -59,9 +64,11 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
   const anySupportsSilent = apps.some((a) => a.supportsSilentUninstall);
   const totalBytes = apps.reduce((sum, a) => sum + (a.estimatedSizeBytes || 0), 0);
 
+  // Safety gate: block execution while busy or if a protected system app lacks Expert override.
   const canProceed =
     apps.length > 0 && !isUninstalling && (!hasProtected || allowProtectedOverride);
 
+  /** Builds the typed IPC uninstall payload and invokes the parent execution callback. */
   const handleRun = async () => {
     if (!canProceed) return;
     await onConfirm({

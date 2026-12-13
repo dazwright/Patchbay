@@ -20,7 +20,7 @@
  *   5. Safe Windows utility launchers (`devmgmt.msc`, System Protection, `winget`).
  */
 
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -37,10 +37,15 @@ const {
   computeFileHash,
   computeDirectoryManifestSha256,
   verifyCabMagicHeader,
+  isSafeExternalUrl,
+  normalizeTrustedMicrosoftCatalogCabUrl,
+  parseSafeWingetCommand,
+  buildVerifiedElevatedBootstrapScript,
   parseVersionTuple,
   compareVersions,
   extractCatalogQueryKey,
   parseDriverDateMs,
+  readFileDeltaUtf8,
 } = require('./utils.cjs');
 
 let mainWindow = null;
@@ -66,13 +71,36 @@ function emitRendererEvent(channel, payload) {
  * via `Start-Process -Verb RunAs -Wait` so the main Electron process itself can
  * remain unprivileged during normal scanning and browsing.
  *
+ * Security (TOCTOU mitigation): computes SHA-256 digests of `scriptPath` and any
+ * companion files (such as `config.json`) prior to UAC and launches an immutable
+ * `-EncodedCommand` bootstrapper that verifies those hashes under Administrator
+ * privileges before running the script.
+ *
  * @param {string} scriptPath - Absolute path to the temporary `.ps1` script.
+ * @param {string[]} [companionPaths=[]] - Additional files whose SHA-256 must not change across UAC.
  * @returns {Promise<{ error: Error | null, stderr: string, canceled: boolean }>}
  */
-function runElevatedPowerShellScript(scriptPath) {
+async function runElevatedPowerShellScript(scriptPath, companionPaths = []) {
+  const scriptSha256 = await computeFileHash(scriptPath, 'sha256');
+  const companionHashes = [];
+  for (const cp of companionPaths) {
+    if (cp && fs.existsSync(cp)) {
+      companionHashes.push({
+        path: cp,
+        sha256: await computeFileHash(cp, 'sha256'),
+      });
+    }
+  }
+
+  const bootstrapScript = buildVerifiedElevatedBootstrapScript(
+    scriptPath,
+    scriptSha256,
+    companionHashes
+  );
+  const encodedBootstrap = Buffer.from(bootstrapScript, 'utf16le').toString('base64');
+
   return new Promise((resolve) => {
-    const escapedPath = scriptPath.replace(/'/g, "''");
-    const launcherCmd = `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${escapedPath}') -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode`;
+    const launcherCmd = `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encodedBootstrap}') -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode`;
 
     execFile(
       'powershell.exe',
@@ -124,13 +152,54 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
-  // Route external links to the user's default OS browser instead of spawning popups.
+  const startUrl = process.env.ELECTRON_START_URL;
+  let allowedOrigin = null;
+  if (startUrl) {
+    try {
+      allowedOrigin = new URL(startUrl).origin;
+    } catch {
+      allowedOrigin = null;
+    }
+  }
+
+  // Defense-in-depth CSP header for Electron renderer responses when not in dev server mode.
+  if (!startUrl && session?.defaultSession?.webRequest) {
+    const electronCsp =
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none';";
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          'Content-Security-Policy': [electronCsp],
+        },
+      });
+    });
+  }
+
+  // Block unexpected in-window navigation away from the bundled app or configured dev origin.
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (allowedOrigin) {
+      try {
+        if (new URL(targetUrl).origin === allowedOrigin) return;
+      } catch {
+        // Fall through and block malformed navigation target.
+      }
+    } else if (targetUrl.startsWith('file://') || targetUrl.startsWith('data:text/html')) {
+      return;
+    }
+    event.preventDefault();
+    if (isSafeExternalUrl(targetUrl)) {
+      shell.openExternal(targetUrl);
+    }
+  });
+
+  // Route external HTTPS links to the user's default OS browser instead of spawning popups.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://') || url.startsWith('http://')) {
+    if (isSafeExternalUrl(url)) {
       shell.openExternal(url);
     }
     return { action: 'deny' };
@@ -148,7 +217,6 @@ function createWindow() {
     mainWindow?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => {});
   });
 
-  const startUrl = process.env.ELECTRON_START_URL;
   if (startUrl) {
     mainWindow.loadURL(startUrl);
   } else {
@@ -405,8 +473,15 @@ async function resolveCatalogCabUrls(updateId) {
     throw new Error(`Microsoft Update Catalog returned HTTP ${res.status}`);
   }
   const html = await res.text();
-  const cabMatches = [...html.matchAll(/https?:\/\/[^"'\s<>]+\.cab/gi)].map((m) => m[0]);
-  return Array.from(new Set(cabMatches));
+  const rawCabMatches = [...html.matchAll(/https?:\/\/[^"'\s<>]+\.cab/gi)].map((m) => m[0]);
+  const trustedHttpsUrls = [];
+  for (const rawUrl of rawCabMatches) {
+    const normalized = normalizeTrustedMicrosoftCatalogCabUrl(rawUrl);
+    if (normalized.valid && normalized.httpsUrl) {
+      trustedHttpsUrls.push(normalized.httpsUrl);
+    }
+  }
+  return Array.from(new Set(trustedHttpsUrls));
 }
 
 // ---------------------------------------------------------------------------
@@ -708,7 +783,6 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
   const preLogs = [];
   const cabPackages = [];
   const sdioExtractDirs = [];
-  const sdioOnlineTargets = [];
   const cabFailures = [];
   const wuaIds = targets.filter((t) => t.source === 'windows_update').map((t) => t.updateId);
   const catalogTargets = targets.filter((t) => t.source === 'ms_catalog');
@@ -909,12 +983,7 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
   }
 
   // Bail early before requesting UAC if nothing survived pre-staging.
-  if (
-    wuaIds.length === 0 &&
-    cabPackages.length === 0 &&
-    sdioExtractDirs.length === 0 &&
-    sdioOnlineTargets.length === 0
-  ) {
+  if (wuaIds.length === 0 && cabPackages.length === 0 && sdioExtractDirs.length === 0) {
     try {
       fs.rmSync(jobDir, { recursive: true, force: true });
     } catch {
@@ -935,9 +1004,6 @@ ipcMain.handle('install-windows-drivers', async (_event, params) => {
         wuaIds,
         cabPackages,
         sdioExtractDirs,
-        sdioOnlineTargets,
-        sdioExePath: sdioStatus.exePath || '',
-        sdioDir: sdioStatus.sdioDir || '',
         createRestorePoint,
       },
       null,
@@ -962,13 +1028,23 @@ function Write-JobLog([string]$msg) {
 
 function Test-ExtractedAuthenticode([string]$dirPath, [string]$uid, [string]$title, [string]$sha) {
   $sigFiles = @(Get-ChildItem -Path $dirPath -Include '*.cat','*.sys' -Recurse -ErrorAction SilentlyContinue)
+  $validSignatureCount = 0
   foreach ($sf in $sigFiles) {
     $sig = Get-AuthenticodeSignature -FilePath $sf.FullName -ErrorAction SilentlyContinue
-    if ($sig -and $sig.Status -eq 'HashMismatch') {
-      $msg = "File safety check failed (corrupted digital signature HashMismatch on $($sf.Name)) for $title; installation blocked."
+    if (-not $sig) { continue }
+    if ($sig.Status -eq 'HashMismatch' -or $sig.Status -eq 'NotTrusted' -or $sig.Status -eq 'Incompatible') {
+      $msg = "File safety check failed (invalid digital signature $($sig.Status) on $($sf.Name)) for $title; installation blocked."
       Write-JobLog "NODE|$uid|failed|$msg"
       return [PSCustomObject]@{ ok = $false; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $sha; message = $msg } }
     }
+    if ($sig.Status -eq 'Valid') {
+      $validSignatureCount++
+    }
+  }
+  if ($validSignatureCount -eq 0) {
+    $msg = "File safety check failed (no valid Windows digital signature found in driver package) for $title; installation blocked."
+    Write-JobLog "NODE|$uid|failed|$msg"
+    return [PSCustomObject]@{ ok = $false; outcome = [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $sha; message = $msg } }
   }
   return [PSCustomObject]@{ ok = $true; outcome = $null }
 }
@@ -1004,9 +1080,6 @@ $cfg = Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $wuaIds = @($cfg.wuaIds)
 $cabPackages = @($cfg.cabPackages)
 $sdioExtractDirs = @($cfg.sdioExtractDirs)
-$sdioOnlineTargets = @($cfg.sdioOnlineTargets)
-$sdioExePath = [string]$cfg.sdioExePath
-$sdioDir = [string]$cfg.sdioDir
 $doRestore = [bool]$cfg.createRestorePoint
 
 $restoreStatus = 'skipped'
@@ -1032,9 +1105,9 @@ try {
         $restoreMsg = 'A Windows System Restore point was already saved recently; continuing.'
         Write-JobLog "STEP|RESTORE|done|$restoreMsg"
       } else {
-        $restoreStatus = 'skipped'
-        $restoreMsg = "Couldn't create a System Restore point ($errTxt); continuing anyway."
-        Write-JobLog "STEP|RESTORE|skipped|$restoreMsg"
+        $restoreStatus = 'failed'
+        $restoreMsg = "Couldn't create a System Restore point ($errTxt). Proceeding without a new checkpoint."
+        Write-JobLog "STEP|RESTORE|failed|$restoreMsg"
       }
     }
   } else {
@@ -1060,7 +1133,7 @@ try {
 
     if ($matched.Count -eq 0) {
       Write-JobLog "STEP|CATALOG|failed|Windows Update no longer has matching pending updates."
-      if ($cabPackages.Count -eq 0 -and $sdioExtractDirs.Count -eq 0 -and $sdioOnlineTargets.Count -eq 0) {
+      if ($cabPackages.Count -eq 0 -and $sdioExtractDirs.Count -eq 0) {
         $overallSuccess = $false
         $fatalError = 'Windows Update no longer has matching pending updates.'
       }
@@ -1145,9 +1218,9 @@ try {
       }
 
       $cabSig = Get-AuthenticodeSignature -FilePath $cabFile -ErrorAction SilentlyContinue
-      if ($cabSig -and $cabSig.Status -eq 'HashMismatch') {
+      if ($cabSig -and ($cabSig.Status -eq 'HashMismatch' -or $cabSig.Status -eq 'NotTrusted' -or $cabSig.Status -eq 'UnknownError')) {
         $shaAllOk = $false; $overallSuccess = $false
-        $msg = "File safety check failed (digital signature HashMismatch) for $title; installation blocked."
+        $msg = "File safety check failed (digital signature $($cabSig.Status)) for $title; installation blocked."
         Write-JobLog "NODE|$uid|failed|$msg"
         $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 87; hresult = ''; rebootRequired = $false; status = 'failed'; sha256 = $actualSha; message = $msg }
         continue
@@ -1257,55 +1330,6 @@ try {
     }
   }
 
-  # Phase D: Download & install uncached SDIO DriverPacks via elevated SDIO Expert Mode fallback
-  if ($sdioOnlineTargets.Count -gt 0 -and (Test-Path $sdioExePath)) {
-    Write-JobLog "STEP|CATALOG|running|Downloading drivers via Extra Driver Library..."
-    Write-JobLog "STEP|PNPUTIL|running|Installing driver library updates..."
-    $sdioLogsDir = Join-Path $jobDir 'sdio_logs'
-    New-Item -ItemType Directory -Path $sdioLogsDir -Force | Out-Null
-    $sdioScriptPath = Join-Path $jobDir 'sdio_install.txt'
-    $sdioScriptBody = @(
-      'enableinstall on'
-      'verbose 384'
-      'logging on'
-      'activetorrent 0'
-      'checkupdates'
-      'init'
-      'get driverpacks updates'
-      'select missing better newer'
-      'install'
-      'end'
-    ) -join [Environment]::NewLine
-    [System.IO.File]::WriteAllText($sdioScriptPath, $sdioScriptBody, $utf8NoBom)
-
-    foreach ($st in $sdioOnlineTargets) {
-      Write-JobLog "NODE|$($st.updateId)|installing|Downloading and installing update for $($st.title)..."
-    }
-
-    $proc = Start-Process -FilePath $sdioExePath -ArgumentList @('-nogui', '-expertmode', '-norestorepnt', "-log_dir:$sdioLogsDir", "-script:$sdioScriptPath") -WorkingDirectory $sdioDir -Wait -PassThru -WindowStyle Hidden
-    $sdioCode = $proc.ExitCode
-    $sdioLogTxt = (Get-ChildItem -Path $sdioLogsDir -Filter '*.log' | ForEach-Object { Get-Content $_.FullName -Raw }) -join [Environment]::NewLine
-    $failedByLog = ($sdioLogTxt -match 'Download failed|0 drivers installed|Error: install')
-
-    foreach ($st in $sdioOnlineTargets) {
-      $uid = [string]$st.updateId
-      $title = [string]$st.title
-      if ($sdioCode -eq 0 -and -not $failedByLog) {
-        $rebootReq = ($sdioLogTxt -match 'reboot')
-        if ($rebootReq) { $anyReboot = $true }
-        $nodeStatus = if ($rebootReq) { 'reboot_required' } else { 'done' }
-        $msg = "Installed $title."
-        Write-JobLog "NODE|$uid|$nodeStatus|$msg"
-        $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = 0; hresult = ''; rebootRequired = $rebootReq; status = $nodeStatus; message = $msg }
-      } else {
-        $overallSuccess = $false
-        $msg = "Couldn't finish downloading or installing $title (code $sdioCode). Try opening the SDIO app directly if your network blocks downloads."
-        Write-JobLog "NODE|$uid|failed|$msg"
-        $outcomes += [PSCustomObject]@{ updateId = $uid; title = $title; resultCode = $sdioCode; hresult = ''; rebootRequired = $false; status = 'failed'; message = $msg }
-      }
-    }
-  }
-
   if ($overallSuccess) {
     Write-JobLog "STEP|PNPUTIL|done|All driver updates finished."
   } else {
@@ -1330,17 +1354,22 @@ $finalPayload = @{
 
   fs.writeFileSync(scriptPath, elevatedScript, 'utf8');
 
-  // Stream live progress updates from the elevated script's `status.log` back to the UI.
-  let lastLineCount = 0;
+  // Stream live progress updates incrementally from the elevated script's `status.log`.
+  let logByteOffset = 0;
+  let logRemainder = '';
   const collectedLogs = [...preLogs];
 
-  const pollLog = () => {
+  const pollLog = (flush = false) => {
     try {
-      if (!fs.existsSync(logPath)) return;
-      const content = fs.readFileSync(logPath, 'utf8');
-      const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
-      while (lastLineCount < lines.length) {
-        const evt = parseLogLineToEvent(lines[lastLineCount++]);
+      const { chunk, nextOffset } = readFileDeltaUtf8(logPath, logByteOffset);
+      logByteOffset = nextOffset;
+      if (!chunk && !flush) return;
+      const combined = logRemainder + chunk;
+      const parts = combined.split(/\r?\n/);
+      logRemainder = flush ? '' : parts.pop() || '';
+      for (const rawLine of parts) {
+        if (!rawLine.trim()) continue;
+        const evt = parseLogLineToEvent(rawLine);
         collectedLogs.push(evt.message);
         emitPatchProgress(evt);
       }
@@ -1349,10 +1378,10 @@ $finalPayload = @{
     }
   };
 
-  const timer = setInterval(pollLog, 350);
-  const { stderr: errText, canceled } = await runElevatedPowerShellScript(scriptPath);
+  const timer = setInterval(() => pollLog(false), 350);
+  const { stderr: errText, canceled } = await runElevatedPowerShellScript(scriptPath, [configPath]);
   clearInterval(timer);
-  pollLog();
+  pollLog(true);
 
   let resultData = null;
   try {
@@ -1394,7 +1423,7 @@ $finalPayload = @{
 // IPC Handler 3: UAC-Elevated Local `.INF` Installer via `pnputil.exe`
 // ---------------------------------------------------------------------------
 
-ipcMain.handle('install-local-inf', async () => {
+ipcMain.handle('install-local-inf', async (_event, opts = {}) => {
   if (process.platform !== 'win32') {
     return {
       success: false,
@@ -1402,6 +1431,7 @@ ipcMain.handle('install-local-inf', async () => {
     };
   }
 
+  const createRestorePoint = Boolean(opts?.createRestorePoint);
   const pick = await dialog.showOpenDialog(mainWindow, {
     title: 'Choose a Driver Setup File (.inf)',
     properties: ['openFile'],
@@ -1421,6 +1451,7 @@ ipcMain.handle('install-local-inf', async () => {
 
   const safeInf = infPath.replace(/'/g, "''");
   const safeOut = outPath.replace(/'/g, "''");
+  const doRestorePs = createRestorePoint ? '$true' : '$false';
 
   const psInfScript = `
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -1428,6 +1459,30 @@ $actualSha = (Get-FileHash -Path '${safeInf}' -Algorithm SHA256).Hash.ToLowerInv
 if ($actualSha -ne '${expectedInfSha256}') {
   [System.IO.File]::WriteAllText('${safeOut}', "87\`nSHA-256 integrity mismatch: expected ${expectedInfSha256}, got $actualSha", $utf8NoBom)
   exit 87
+}
+$infDir = Split-Path -Path '${safeInf}' -Parent
+$sigFiles = @(Get-ChildItem -Path $infDir -Include '*.cat','*.sys' -Recurse -ErrorAction SilentlyContinue)
+$validSigs = 0
+foreach ($sf in $sigFiles) {
+  $sig = Get-AuthenticodeSignature -FilePath $sf.FullName -ErrorAction SilentlyContinue
+  if (-not $sig) { continue }
+  if ($sig.Status -eq 'HashMismatch' -or $sig.Status -eq 'NotTrusted' -or $sig.Status -eq 'Incompatible') {
+    [System.IO.File]::WriteAllText('${safeOut}', "87\`nBlocked driver file due to invalid digital signature ($($sig.Status)) on $($sf.Name).", $utf8NoBom)
+    exit 87
+  }
+  if ($sig.Status -eq 'Valid') { $validSigs++ }
+}
+if ($sigFiles.Count -gt 0 -and $validSigs -eq 0) {
+  [System.IO.File]::WriteAllText('${safeOut}', "87\`nBlocked unsigned driver package (no valid Windows digital signature found).", $utf8NoBom)
+  exit 87
+}
+if (${doRestorePs}) {
+  try {
+    Enable-ComputerRestore -Drive "$env:SystemDrive\\" -ErrorAction SilentlyContinue
+    Checkpoint-Computer -Description "PatchBay-LocalDriverInstall" -RestorePointType "MODIFY_SETTINGS" -ErrorAction Stop
+  } catch {
+    # Non-fatal if Windows 24h restore throttle or policy applies; continue with verified INF.
+  }
 }
 $output = & pnputil.exe /add-driver '${safeInf}' /install 2>&1 | Out-String
 $code = $LASTEXITCODE
@@ -1487,11 +1542,8 @@ exit $code
 // ---------------------------------------------------------------------------
 
 ipcMain.handle('open-external', async (_event, url) => {
-  if (
-    typeof url === 'string' &&
-    (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('ms-settings:'))
-  ) {
-    await shell.openExternal(url);
+  if (isSafeExternalUrl(url, { allowMsSettings: true })) {
+    await shell.openExternal(url.trim());
     return true;
   }
   return false;
@@ -1558,15 +1610,19 @@ ipcMain.handle('run-winget-upgrade', async (_event, command) => {
   if (process.platform !== 'win32' || typeof command !== 'string') {
     return false;
   }
-  // Strict allowlist prevents shell metacharacter injection via winget commands.
-  const trimmed = command.trim();
-  if (!/^winget\s+(upgrade|install|search)\s+[a-zA-Z0-9._\-\s]+$/.test(trimmed)) {
+  // Strict allowlist: only `winget upgrade|install [--id] <Vendor.PackageId>` without extra flags or shell metacharacters.
+  const parsed = parseSafeWingetCommand(command);
+  if (!parsed) {
     return false;
   }
-  const child = spawn('cmd.exe', ['/c', 'start', 'powershell.exe', '-NoExit', '-Command', trimmed], {
+  const safePkg = parsed.packageId.replace(/'/g, "''");
+  const wingetLine = `& winget.exe '${parsed.action}' '--id' '${safePkg}' '--exact'`;
+  const launchScript = `Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NoExit','-Command',${JSON.stringify(wingetLine)})`;
+  const encoded = Buffer.from(launchScript, 'utf16le').toString('base64');
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
     detached: true,
     stdio: 'ignore',
-    windowsHide: false,
+    windowsHide: true,
   });
   child.on('error', () => {
     // Prevent unhandled ChildProcess error event from crashing the main process.

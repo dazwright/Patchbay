@@ -3,7 +3,7 @@
  * SDIO index auto-sync, staging, and elevated installation pipeline orchestration.
  */
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { DriverItem, SystemSpecs } from '../types/driver';
 import {
   detectBrowserHardware,
@@ -142,6 +142,18 @@ export function useDriverUpdates() {
     open: false,
     tab: 'rollback',
   });
+  // Stable reference for cross-section consumers (PC Health & Installed Apps):
+  // only updated on real scans/imports, never on staging checkbox toggles.
+  const [correlationDrivers, setCorrelationDrivers] = useState<DriverItem[]>(() => drivers);
+  const rescanTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rescanTimerRef.current !== null) {
+        window.clearTimeout(rescanTimerRef.current);
+      }
+    };
+  }, []);
 
   // Persist hardware topology locally only in browser preview mode.
   useEffect(() => {
@@ -177,6 +189,7 @@ export function useDriverUpdates() {
         data.sdioExpertByDeviceKey || {}
       );
       setDrivers(parsedDrivers);
+      setCorrelationDrivers(parsedDrivers);
       setSelectedNodeId((prev) =>
         parsedDrivers.some((d) => d.id === prev) ? prev : parsedDrivers[0]?.id || ''
       );
@@ -287,6 +300,7 @@ export function useDriverUpdates() {
         const res = await runLiveAgentScan();
         if (res.drivers.length > 0) {
           setDrivers(res.drivers);
+          setCorrelationDrivers(res.drivers);
           setSelectedNodeId(res.drivers[0].id);
           setSpecs((prev) => ({ ...prev, ...res.specs }));
           setIsScanning(false);
@@ -297,7 +311,11 @@ export function useDriverUpdates() {
       }
     }
 
-    window.setTimeout(() => {
+    if (rescanTimerRef.current !== null) {
+      window.clearTimeout(rescanTimerRef.current);
+    }
+    rescanTimerRef.current = window.setTimeout(() => {
+      rescanTimerRef.current = null;
       const probed = detectBrowserHardware();
       setSpecs((prev) => ({ ...prev, ...probed }));
       setIsScanning(false);
@@ -399,7 +417,7 @@ export function useDriverUpdates() {
 
     const unsubscribe = window.electronAPI.onPatchProgress((evt: PatchProgressEvent) => {
       setPipeline((prev) => {
-        const nextLogs = evt.message ? [...prev.logs, evt.message] : prev.logs;
+        const nextLogs = evt.message ? [...prev.logs.slice(-299), evt.message] : prev.logs;
         let step1Restore = prev.step1Restore;
         let step2Catalog = prev.step2Catalog;
         let stepSha256 = prev.stepSha256;
@@ -462,7 +480,7 @@ export function useDriverUpdates() {
         step1Restore:
           result.restorePointStatus === 'created' || result.restorePointStatus === 'recent_exists'
             ? 'done'
-            : result.canceledByUser
+            : result.restorePointStatus === 'failed' || result.canceledByUser
             ? 'failed'
             : prev.step1Restore === 'running'
             ? 'skipped'
@@ -579,17 +597,19 @@ export function useDriverUpdates() {
   /** Opens a native file dialog to install an extracted `.inf` via elevated `pnputil.exe`. */
   const handleInstallLocalInf = async () => {
     if (!isElectron || !window.electronAPI?.installLocalInf) return;
-    const res = await window.electronAPI.installLocalInf();
+    const res = await window.electronAPI.installLocalInf({
+      createRestorePoint: autoRestoreArmed,
+    });
     if (res.canceledByUser && !res.infPath) {
       return;
     }
 
     const fileName = res.infPath ? res.infPath.split(/[/\\]/).pop() || 'driver.inf' : 'driver.inf';
-    const shaFailed = Boolean(res.error && /sha-256/i.test(res.error));
+    const shaFailed = Boolean(res.error && /sha-256|digital signature|unsigned/i.test(res.error));
     setPipeline({
       active: true,
       completed: true,
-      step1Restore: 'skipped',
+      step1Restore: autoRestoreArmed && res.success ? 'done' : 'skipped',
       step2Catalog: 'done',
       stepSha256: res.canceledByUser ? 'failed' : shaFailed ? 'failed' : res.sha256 ? 'done' : 'skipped',
       step3Pnputil: res.success ? 'done' : 'failed',
@@ -673,6 +693,7 @@ export function useDriverUpdates() {
 
   const handleImportWmiDrivers = (imported: DriverItem[], sourceLabel: string) => {
     setDrivers(imported);
+    setCorrelationDrivers(imported);
     setSelectedNodeId(imported[0]?.id || '');
     setSpecs((prev) => ({
       ...prev,
@@ -731,6 +752,7 @@ export function useDriverUpdates() {
     isElectron,
     specs,
     drivers,
+    correlationDrivers,
     selectedNode,
     outdatedNodes,
     stagedNodes,

@@ -36,6 +36,7 @@ import { AppInspectorDrawer } from './AppInspectorDrawer';
 import { UninstallConfirmModal } from './UninstallConfirmModal';
 import { LeftoverReviewModal } from './LeftoverReviewModal';
 
+/** Props passed from the root PatchBay shell into Section 04. */
 interface InstalledAppsViewProps {
   controller: InstalledAppsController;
   specs: SystemSpecs;
@@ -44,6 +45,7 @@ interface InstalledAppsViewProps {
   onJumpToDisk: () => void;
 }
 
+/** Quick-filter chips displayed beneath the search bar. */
 const QUICK_FILTERS: Array<{ id: AppQuickFilter; label: string }> = [
   { id: 'all', label: 'All Apps' },
   { id: 'bloatware', label: 'Bloatware / OEM' },
@@ -53,6 +55,10 @@ const QUICK_FILTERS: Array<{ id: AppQuickFilter; label: string }> = [
   { id: 'drivers', label: 'Driver Suites' },
 ];
 
+/**
+ * Top-level Section 04 view combining telemetry KPIs, search/filter controls,
+ * batch queue bar, sortable app table, inspector drawer, and confirmation modals.
+ */
 export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
   controller,
   onJumpToUpdates,
@@ -95,6 +101,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
   const [confirmTargets, setConfirmTargets] = useState<InstalledAppItem[] | null>(null);
   const [showLeftoversModal, setShowLeftoversModal] = useState<boolean>(false);
 
+  // Re-apply search, quick-filter preset, and column sort only when inputs change.
   const visibleApps = useMemo(
     () =>
       filterAndSortApps(apps, {
@@ -106,6 +113,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
     [apps, query, quickFilter, sortField, sortDir]
   );
 
+  /** Toggles sort direction on the active column, defaulting size/date columns to descending. */
   const handleChangeSort = (field: AppSortField) => {
     if (sortField === field) {
       setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
@@ -115,17 +123,23 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
     }
   };
 
+  /** Opens the pre-uninstall confirmation modal for a single inspected app. */
   const handleOpenConfirmForSingle = (app: InstalledAppItem) => {
     clearResults();
     setConfirmTargets([app]);
   };
 
+  /** Opens the pre-uninstall confirmation modal for all currently queued apps. */
   const handleOpenConfirmForQueue = () => {
     if (queuedApps.length === 0) return;
     clearResults();
     setConfirmTargets(queuedApps);
   };
 
+  /**
+   * Executes the confirmed uninstall batch and automatically transitions to the
+   * leftover review modal when post-uninstall artifacts are detected.
+   */
   const handleConfirmUninstall = async (request: AppUninstallRequest) => {
     const result = await executeUninstall(request);
     if (result && result.leftovers && result.leftovers.length > 0) {
@@ -134,11 +148,13 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
     }
   };
 
+  /** Closes the pre-uninstall modal and clears transient run logs. */
   const handleCloseConfirm = () => {
     setConfirmTargets(null);
     clearResults();
   };
 
+  /** Closes the leftover review modal and dismisses any uncleaned leftover candidates. */
   const handleCloseLeftovers = () => {
     setShowLeftoversModal(false);
     dismissLeftovers();

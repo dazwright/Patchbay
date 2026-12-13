@@ -3,9 +3,10 @@
  */
 
 import React from 'react';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from '../../src/App';
+import { createMockElectronApi } from '../helpers/mockElectronApi';
 
 describe('PatchBay 4-section shell navigation', () => {
   beforeEach(() => {
@@ -40,5 +41,112 @@ describe('PatchBay 4-section shell navigation', () => {
 
     fireEvent.click(updatesTab);
     expect(updatesTab).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('lazily triggers PC Health, Disk Cleanup, and Apps scans only on first visit in Electron mode', async () => {
+    const scanPcDrivers = vi.fn().mockResolvedValue({
+      hostname: 'LAZY-RIG',
+      os: 'Microsoft Windows 11 Pro',
+      osBuildNumber: 26100,
+      cpu: 'Real Test CPU',
+      memoryGb: 32,
+      gpu: 'Real Test GPU',
+      motherboard: 'Real Board',
+      bios: '1.0',
+      drivers: [],
+      pendingUpdates: [],
+      wuaStatus: 'ok',
+      catalogMatches: [],
+      catalogStatus: 'ok',
+    });
+    const scanDriverHealth = vi.fn().mockResolvedValue({
+      scannedAt: '2026-12-13T10:00:00.000Z',
+      lookbackDays: 30,
+      status: 'live',
+      warnings: [],
+      summary: {
+        stabilityScore: 100,
+        status: 'healthy',
+        faultingDeviceCount: 0,
+        crashEventCount: 0,
+        tdrResetCount: 0,
+        minidumpCount: 0,
+        scoreDeductions: [],
+      },
+      faultingDevices: [],
+      crashEvents: [],
+      minidumps: [],
+    });
+    const scanDiskUsage = vi.fn().mockResolvedValue({
+      scannedAt: '2026-12-13T10:00:00.000Z',
+      status: 'live',
+      warnings: [],
+      volumes: [],
+      categories: [],
+      totalReclaimableBytes: 0,
+      totalSafeReclaimableBytes: 0,
+    });
+    const scanInstalledApps = vi.fn().mockResolvedValue({
+      scannedAt: '2026-12-13T10:00:00.000Z',
+      status: 'live',
+      warnings: [],
+      apps: [],
+      summary: {
+        totalCount: 0,
+        bloatwareCount: 0,
+        startupCount: 0,
+        totalEstimatedBytes: 0,
+        bloatwareEstimatedBytes: 0,
+        unusedCount: 0,
+      },
+    });
+
+    window.electronAPI = createMockElectronApi({
+      scanPcDrivers,
+      scanDriverHealth,
+      scanDiskUsage,
+      scanInstalledApps,
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(scanPcDrivers).toHaveBeenCalledTimes(1);
+    });
+    expect(scanDriverHealth).not.toHaveBeenCalled();
+    expect(scanDiskUsage).not.toHaveBeenCalled();
+    expect(scanInstalledApps).not.toHaveBeenCalled();
+
+    // Open PC Health -> triggers health scan only
+    fireEvent.click(screen.getByRole('tab', { name: /pc health/i }));
+    await waitFor(() => {
+      expect(scanDriverHealth).toHaveBeenCalledTimes(1);
+    });
+    expect(scanDiskUsage).not.toHaveBeenCalled();
+    expect(scanInstalledApps).not.toHaveBeenCalled();
+
+    // Open Disk Cleanup -> triggers disk scan only
+    fireEvent.click(screen.getByRole('tab', { name: /disk cleanup/i }));
+    await waitFor(() => {
+      expect(scanDiskUsage).toHaveBeenCalledTimes(1);
+    });
+    expect(scanInstalledApps).not.toHaveBeenCalled();
+
+    // Open Apps -> triggers apps scan
+    fireEvent.click(screen.getByRole('tab', { name: /^apps/i }));
+    await waitFor(() => {
+      expect(scanInstalledApps).toHaveBeenCalledTimes(1);
+    });
+
+    // Returning to previously opened tabs reuses cached state without extra scans
+    fireEvent.click(screen.getByRole('tab', { name: /drivers/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /pc health/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /disk cleanup/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^apps/i }));
+
+    expect(scanPcDrivers).toHaveBeenCalledTimes(1);
+    expect(scanDriverHealth).toHaveBeenCalledTimes(1);
+    expect(scanDiskUsage).toHaveBeenCalledTimes(1);
+    expect(scanInstalledApps).toHaveBeenCalledTimes(1);
   });
 });

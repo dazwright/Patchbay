@@ -34,7 +34,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
-const { parseDriverDateMs } = require('./utils.cjs');
+const {
+  parseDriverDateMs,
+  normalizeComparePath,
+  hasUnsafePathSyntax,
+  toArray,
+  execPowerShellJson: execPowerShellJsonShared,
+} = require('./utils.cjs');
 
 // ---------------------------------------------------------------------------
 // Allowlisted Categories & Metadata
@@ -141,7 +147,6 @@ const CATEGORY_DEFINITIONS = {
 const RE_VALID_OEM_INF = /^oem\d+\.inf$/i;
 const RE_VALID_SDIO_PACK_NAME = /^[A-Za-z0-9._\-\s()]+\.7z$/i;
 const RE_DRIVE_ROOT = /^[a-zA-Z]:\\?$/;
-const RE_UNC_PATH = /^\\\\/;
 
 const DEFAULT_MAX_SCAN_ENTRIES = 250000;
 const DEFAULT_MAX_ANALYZE_ENTRIES = 1500000;
@@ -156,38 +161,8 @@ const ANALYZE_PROGRESS_INTERVAL_MS = 300;
 // ---------------------------------------------------------------------------
 // Path Normalization & Multi-Layer Safety Guardrails
 // ---------------------------------------------------------------------------
-
-/**
- * Normalizes a Windows or POSIX filesystem path for case-insensitive comparison.
- *
- * @param {string} rawPath
- * @returns {string}
- */
-function normalizeComparePath(rawPath) {
-  if (!rawPath || typeof rawPath !== 'string') return '';
-  let normalized = path.resolve(rawPath).replace(/\//g, '\\');
-  if (normalized.length > 3 && normalized.endsWith('\\')) {
-    normalized = normalized.replace(/\\+$/, '');
-  }
-  return normalized.toLowerCase();
-}
-
-/**
- * Returns `true` when a raw path contains null bytes, `..` traversal segments,
- * or UNC network prefixes (`\\server\share`).
- *
- * @param {unknown} rawPath
- * @returns {boolean}
- */
-function hasUnsafePathSyntax(rawPath) {
-  if (typeof rawPath !== 'string') return true;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return true;
-  if (RE_UNC_PATH.test(trimmed)) return true;
-  const segments = trimmed.split(/[\\/]+/);
-  if (segments.some((seg) => seg === '..')) return true;
-  return false;
-}
+// `normalizeComparePath` and `hasUnsafePathSyntax` are shared from `./utils.cjs`
+// and re-exported below for backwards compatibility with unit tests.
 
 /**
  * Verifies that `candidatePath` is strictly nested inside `canonicalRoot`
@@ -728,6 +703,152 @@ function measureDirectorySafe(rawDir, opts = {}) {
             sizeBytes: st.size,
             mtimeMs: st.mtimeMs,
           });
+        }
+      }
+    }
+  }
+
+  const truncated = visited >= maxEntries && stack.length > 0;
+  const warning = accessDenied
+    ? `Administrator permission is needed to inspect ${rawDir}.`
+    : truncated
+      ? `Stopped counting ${rawDir} after ${maxEntries.toLocaleString()} entries; actual size may be larger.`
+      : null;
+
+  return {
+    exists: true,
+    canonicalPath: root,
+    bytes,
+    itemCount,
+    skippedCount,
+    accessDenied,
+    truncated,
+    items,
+    warning,
+  };
+}
+
+/**
+ * Non-blocking asynchronous directory measurer used by `scanDiskUsage` so large
+ * temp/shader caches never freeze the Electron main-process event loop.
+ * Enforces the exact same symlink/reparse, root-containment, and entry-cap
+ * guardrails as {@link measureDirectorySafe}.
+ *
+ * @param {string} rawDir
+ * @param {{
+ *   env?: NodeJS.ProcessEnv,
+ *   maxEntries?: number,
+ *   fileFilter?: (name: string, fullPath: string, stat: fs.Stats) => boolean,
+ *   collectItems?: boolean
+ * }} [opts]
+ */
+async function measureDirectorySafeAsync(rawDir, opts = {}) {
+  const maxEntries =
+    typeof opts.maxEntries === 'number' && opts.maxEntries > 0
+      ? opts.maxEntries
+      : DEFAULT_MAX_SCAN_ENTRIES;
+  const check = resolveSafeCleanupRoot(rawDir, opts.env);
+
+  if (!check.ok) {
+    if (check.reason === 'missing') {
+      return {
+        exists: false,
+        bytes: 0,
+        itemCount: 0,
+        skippedCount: 0,
+        accessDenied: false,
+        truncated: false,
+        items: [],
+        warning: null,
+      };
+    }
+    if (check.reason === 'access_denied') {
+      return {
+        exists: true,
+        bytes: 0,
+        itemCount: 0,
+        skippedCount: 1,
+        accessDenied: true,
+        truncated: false,
+        items: [],
+        warning: `Administrator permission is needed to inspect ${rawDir}.`,
+      };
+    }
+    return {
+      exists: false,
+      bytes: 0,
+      itemCount: 0,
+      skippedCount: 1,
+      accessDenied: false,
+      truncated: false,
+      items: [],
+      warning: `Skipped ${rawDir} for safety (${describeSafetySkipReason(check.reason)}).`,
+    };
+  }
+
+  const root = check.canonicalPath;
+  const stack = [root];
+  let bytes = 0;
+  let itemCount = 0;
+  let skippedCount = 0;
+  let visited = 0;
+  let accessDenied = false;
+  const items = [];
+
+  while (stack.length > 0 && visited < maxEntries) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = await fs.promises.readdir(current, { withFileTypes: true });
+    } catch (err) {
+      skippedCount++;
+      if (current === root && err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+        accessDenied = true;
+      }
+      continue;
+    }
+
+    for (let i = 0; i < entries.length && visited < maxEntries; i += ANALYZE_STAT_BATCH_SIZE) {
+      const remaining = maxEntries - visited;
+      const slice = entries.slice(i, i + Math.min(ANALYZE_STAT_BATCH_SIZE, remaining));
+      visited += slice.length;
+
+      const settled = await Promise.all(
+        slice.map(async (entry) => {
+          const fullPath = path.join(current, entry.name);
+          if (!isPathStrictlyInsideRoot(root, fullPath)) {
+            return { entry, fullPath, st: null, escaped: true };
+          }
+          try {
+            const st = await fs.promises.lstat(fullPath);
+            return { entry, fullPath, st, escaped: false };
+          } catch {
+            return { entry, fullPath, st: null, escaped: false };
+          }
+        })
+      );
+
+      for (const { entry, fullPath, st, escaped } of settled) {
+        if (escaped || !st || st.isSymbolicLink()) {
+          skippedCount++;
+          continue;
+        }
+        if (st.isDirectory()) {
+          stack.push(fullPath);
+        } else if (st.isFile()) {
+          if (typeof opts.fileFilter === 'function' && !opts.fileFilter(entry.name, fullPath, st)) {
+            continue;
+          }
+          bytes += st.size;
+          itemCount++;
+          if (opts.collectItems) {
+            items.push({
+              name: entry.name,
+              fullPath,
+              sizeBytes: st.size,
+              mtimeMs: st.mtimeMs,
+            });
+          }
         }
       }
     }
@@ -1348,20 +1469,7 @@ async function analyzeFolderUsageAsync(rawRootPath, opts = {}) {
 // ---------------------------------------------------------------------------
 // Pure Windows Telemetry Parsers (Volumes, pnputil, Stale Drivers)
 // ---------------------------------------------------------------------------
-
-/**
- * Unwraps PowerShell `ConvertTo-Json` values (which collapse 1-element arrays
- * into plain objects).
- *
- * @template T
- * @param {T | T[] | null | undefined} raw
- * @returns {T[]}
- */
-function toArray(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === 'object') return [raw];
-  return [];
-}
+// `toArray` is imported from `./utils.cjs`.
 
 /**
  * Normalizes a Windows drive letter into uppercase `X:` format.
@@ -2187,29 +2295,12 @@ exit 0
  * @returns {Promise<object>}
  */
 function execPowerShellJson(script, timeoutMs = 35000) {
-  return new Promise((resolve, reject) => {
-    const encoded = Buffer.from(script, 'utf16le').toString('base64');
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-      { maxBuffer: 32 * 1024 * 1024, windowsHide: true, timeout: timeoutMs },
-      (error, stdout, stderr) => {
-        if (error) {
-          reject(new Error((stderr || error.message || 'Windows disk scan failed.').trim()));
-          return;
-        }
-        const clean = (stdout || '').trim().replace(/^\uFEFF/, '');
-        if (!clean) {
-          reject(new Error('Windows returned no disk information.'));
-          return;
-        }
-        try {
-          resolve(JSON.parse(clean));
-        } catch {
-          reject(new Error("Couldn't read the disk scan results from Windows."));
-        }
-      }
-    );
+  return execPowerShellJsonShared(script, {
+    timeoutMs,
+    maxBuffer: 32 * 1024 * 1024,
+    failMessage: 'Windows disk scan failed.',
+    emptyMessage: 'Windows returned no disk information.',
+    parseMessage: "Couldn't read the disk scan results from Windows.",
   });
 }
 
@@ -2309,15 +2400,16 @@ async function scanDiskUsage(opts = {}) {
     overridePaths: opts.overridePaths,
   });
 
-  // Helper to aggregate measurements across one or more allowlisted folders.
-  const measureDir = typeof opts.measureDir === 'function' ? opts.measureDir : measureDirectorySafe;
+  // Helper to aggregate measurements asynchronously across one or more allowlisted folders.
+  const measureDir =
+    typeof opts.measureDir === 'function' ? opts.measureDir : measureDirectorySafeAsync;
   let totalFoldersChecked = 0;
   let totalFilesScanned = 0;
   let totalSkippedEntries = 0;
   const lockedSystemDirs = [];
   const seenLockedNorm = new Set();
 
-  function measureMultiple(dirs, measureOpts = {}) {
+  async function measureMultiple(dirs, measureOpts = {}) {
     let bytes = 0;
     let itemCount = 0;
     let accessDenied = false;
@@ -2328,7 +2420,7 @@ async function scanDiskUsage(opts = {}) {
 
     for (const dir of dirs) {
       totalFoldersChecked++;
-      const m = measureDir(dir, { env, ...measureOpts });
+      const m = await measureDir(dir, { env, ...measureOpts });
       if (m.exists) {
         displayPaths.push(m.canonicalPath || dir);
       } else {
@@ -2355,7 +2447,7 @@ async function scanDiskUsage(opts = {}) {
   }
 
   // 1. User Temp
-  const userTempStats = measureMultiple(pathMap.user_temp);
+  const userTempStats = await measureMultiple(pathMap.user_temp);
   const userTempCategory = {
     ...CATEGORY_DEFINITIONS.user_temp,
     reclaimableBytes: userTempStats.bytes,
@@ -2365,7 +2457,7 @@ async function scanDiskUsage(opts = {}) {
   };
 
   // 2. Windows Temp
-  const winTempStats = measureMultiple(pathMap.windows_temp);
+  const winTempStats = await measureMultiple(pathMap.windows_temp);
   const winTempCategory = {
     ...CATEGORY_DEFINITIONS.windows_temp,
     reclaimableBytes: winTempStats.bytes,
@@ -2394,7 +2486,7 @@ async function scanDiskUsage(opts = {}) {
   };
 
   // 4. SDIO Cached Driver Packs (`.7z` files only)
-  const sdioStats = measureMultiple(pathMap.sdio_cache, {
+  const sdioStats = await measureMultiple(pathMap.sdio_cache, {
     fileFilter: (name) => RE_VALID_SDIO_PACK_NAME.test(name),
     collectItems: true,
   });
@@ -2434,8 +2526,8 @@ async function scanDiskUsage(opts = {}) {
   };
 
   // 6. Crash Reports & WER Dumps (user + system folders)
-  const crashUserStats = measureMultiple(pathMap.crash_dumps_wer_user);
-  const crashSysStats = measureMultiple(pathMap.crash_dumps_wer_system);
+  const crashUserStats = await measureMultiple(pathMap.crash_dumps_wer_user);
+  const crashSysStats = await measureMultiple(pathMap.crash_dumps_wer_system);
   const crashNeedsAdmin = crashSysStats.itemCount > 0 || crashSysStats.accessDenied;
   const crashCategory = {
     ...CATEGORY_DEFINITIONS.crash_dumps_wer,
@@ -2449,7 +2541,7 @@ async function scanDiskUsage(opts = {}) {
   };
 
   // 7. Windows Update Download Cache
-  const wuStats = measureMultiple(pathMap.windows_update_cache);
+  const wuStats = await measureMultiple(pathMap.windows_update_cache);
   const wuCategory = {
     ...CATEGORY_DEFINITIONS.windows_update_cache,
     reclaimableBytes: wuStats.bytes,
@@ -2459,7 +2551,7 @@ async function scanDiskUsage(opts = {}) {
   };
 
   // 8. GPU Shader Cache
-  const gpuStats = measureMultiple(pathMap.gpu_shader_cache);
+  const gpuStats = await measureMultiple(pathMap.gpu_shader_cache);
   const gpuCategory = {
     ...CATEGORY_DEFINITIONS.gpu_shader_cache,
     reclaimableBytes: gpuStats.bytes,
@@ -3200,6 +3292,7 @@ module.exports = {
   sanitizeCleanupRequest,
   resolveCategoryPaths,
   measureDirectorySafe,
+  measureDirectorySafeAsync,
   cleanDirectorySafe,
   clampAnalyzeDepth,
   analyzeFolderUsage,

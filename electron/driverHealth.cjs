@@ -28,8 +28,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
-const { parseDriverDateMs } = require('./utils.cjs');
+const { parseDriverDateMs, toArray, execPowerShellJson } = require('./utils.cjs');
 
 const DEFAULT_LOOKBACK_DAYS = 30;
 const MIN_LOOKBACK_DAYS = 1;
@@ -205,20 +204,6 @@ function describeConfigManagerError(errorCode) {
 // ---------------------------------------------------------------------------
 // PnP Faulting Device Parser
 // ---------------------------------------------------------------------------
-
-/**
- * Normalizes a raw value into an array (PowerShell `ConvertTo-Json` collapses
- * single-element arrays into bare objects).
- *
- * @template T
- * @param {T | T[] | null | undefined} raw
- * @returns {T[]}
- */
-function toArray(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === 'object') return [raw];
-  return [];
-}
 
 /**
  * Normalizes raw `Win32_PnPEntity` records with non-zero `ConfigManagerErrorCode`
@@ -1017,31 +1002,12 @@ async function scanDriverHealth(opts = {}) {
     typeof opts.execPowerShell === 'function'
       ? opts.execPowerShell
       : (script) =>
-          new Promise((resolve, reject) => {
-            // Use UTF-16LE Base64 -EncodedCommand so multiline PowerShell scripts
-            // with quotes/hashtables never suffer Windows argv quoting mangling.
-            const encoded = Buffer.from(script, 'utf16le').toString('base64');
-            execFile(
-              'powershell.exe',
-              ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-              { maxBuffer: 32 * 1024 * 1024, windowsHide: true, timeout: 30000 },
-              (error, stdout, stderr) => {
-                if (error) {
-                  reject(new Error((stderr || error.message || 'PC health scan failed.').trim()));
-                  return;
-                }
-                const clean = (stdout || '').trim().replace(/^\uFEFF/, '');
-                if (!clean) {
-                  reject(new Error('Windows returned no health information.'));
-                  return;
-                }
-                try {
-                  resolve(JSON.parse(clean));
-                } catch {
-                  reject(new Error("Couldn't read the health scan results from Windows."));
-                }
-              }
-            );
+          execPowerShellJson(script, {
+            timeoutMs: 30000,
+            maxBuffer: 32 * 1024 * 1024,
+            failMessage: 'PC health scan failed.',
+            emptyMessage: 'Windows returned no health information.',
+            parseMessage: "Couldn't read the health scan results from Windows.",
           });
 
   const minidumpResult = scanMinidumpDirectory(opts.minidumpDir, { lookbackDays });

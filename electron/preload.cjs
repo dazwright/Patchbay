@@ -27,7 +27,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Hardware discovery & driver update installation
   scanPcDrivers: () => ipcRenderer.invoke('scan-pc-drivers'),
   installWindowsDrivers: (params) => ipcRenderer.invoke('install-windows-drivers', params),
-  installLocalInf: () => ipcRenderer.invoke('install-local-inf'),
+  installLocalInf: (opts) => ipcRenderer.invoke('install-local-inf', opts),
   onPatchProgress: (callback) => subscribeChannel('patch-progress', callback),
 
   // Snappy Driver Installer Origin (SDIO) DriverPack management

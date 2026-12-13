@@ -25,6 +25,7 @@ import type { InstalledAppItem } from '../../types/apps';
 import { formatBytes } from '../../services/diskCleanerService';
 import { getSafetyTierMeta, getSourceBadgeMeta } from '../../services/appManagerService';
 
+/** Props for {@link AppInspectorDrawer}. */
 interface AppInspectorDrawerProps {
   app: InstalledAppItem | null;
   isQueued: boolean;
@@ -38,6 +39,7 @@ interface AppInspectorDrawerProps {
   onJumpToDisk: () => void;
 }
 
+/** Right-hand detail drawer displaying plain-English app context, metadata, and uninstall controls. */
 export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
   app,
   isQueued,
@@ -65,6 +67,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
 
   const safetyMeta = getSafetyTierMeta(app.safetyTier);
   const sourceMeta = getSourceBadgeMeta(app.source);
+  // Translate internal explanation provenance into a user-facing badge label.
   const confidenceLabel =
     app.explanation.confidence === 'curated'
       ? 'Built-in guide'
@@ -252,6 +255,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
             <VolumeX className="w-3.5 h-3.5 text-slate-400" />
             <span>Quiet / Silent Uninstall (when supported)</span>
           </span>
+          {/* Force unchecked & disabled when the selected app only ships an interactive wizard. */}
           <input
             type="checkbox"
             checked={app.supportsSilentUninstall ? silentMode : false}

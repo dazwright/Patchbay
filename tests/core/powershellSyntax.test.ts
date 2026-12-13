@@ -17,6 +17,7 @@ const require = createRequire(import.meta.url);
 const driverHealth = require('../../electron/driverHealth.cjs');
 const diskCleaner = require('../../electron/diskCleaner.cjs');
 const appManager = require('../../electron/appManager.cjs');
+const utils = require('../../electron/utils.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -39,6 +40,7 @@ function extractAllPowerShellScripts(): Array<{ name: string; script: string }> 
     .replace(/\$\{safeInf\}/g, 'C:\\temp\\drv.inf')
     .replace(/\$\{safeOut\}/g, 'C:\\temp\\out.txt')
     .replace(/\$\{expectedInfSha256\}/g, 'a'.repeat(64))
+    .replace(/\$\{doRestorePs\}/g, '$true')
     .replace(/\\`/g, '`');
   const restartSample = restartMatch![1]
     .replace(/\$\{safeId\}/g, 'PCI\\VEN_8086&DEV_15F3\\0000')
@@ -49,6 +51,12 @@ function extractAllPowerShellScripts(): Array<{ name: string; script: string }> 
     { name: 'main.cjs::scan-pc-drivers', script: scanMatch![1] },
     { name: 'main.cjs::install-windows-drivers', script: elevatedUnescaped },
     { name: 'main.cjs::install-local-inf', script: infSample },
+    {
+      name: 'utils.cjs::buildVerifiedElevatedBootstrapScript',
+      script: utils.buildVerifiedElevatedBootstrapScript('C:\\Temp\\job.ps1', 'a'.repeat(64), [
+        { path: 'C:\\Temp\\config.json', sha256: 'b'.repeat(64) },
+      ]),
+    },
     {
       name: 'driverHealth.cjs::buildHealthScanPowerShellScript',
       script: driverHealth.buildHealthScanPowerShellScript(30),

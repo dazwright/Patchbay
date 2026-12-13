@@ -15,8 +15,15 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const isElectron = mode === 'electron';
+  const isBuild = command === 'build';
+
+  // Strict production CSP injected at build time so `file://` Electron builds
+  // enforce script/network isolation without interfering with Vite dev HMR.
+  const prodCsp = isElectron
+    ? "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none';"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' http://127.0.0.1:47821; object-src 'none'; base-uri 'self'; form-action 'none';";
 
   return {
     base: isElectron ? './' : '/',
@@ -26,6 +33,19 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       tailwindcss(),
+      ...(isBuild
+        ? [
+            {
+              name: 'patchbay-inject-csp',
+              transformIndexHtml(html: string) {
+                return html.replace(
+                  '<meta charset="UTF-8" />',
+                  `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${prodCsp}" />`
+                );
+              },
+            },
+          ]
+        : []),
       ...(isElectron
         ? []
         : [
@@ -66,36 +86,6 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
           enabled: true,

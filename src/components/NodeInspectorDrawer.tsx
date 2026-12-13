@@ -12,7 +12,7 @@
  *     / WUA Install) and per-driver dispatch logs during UAC-elevated patching.
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -194,6 +194,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
   onClosePipeline,
 }) => {
   const [copiedHwId, setCopiedHwId] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [riskAcknowledged, setRiskAcknowledged] = useState(false);
   const [showRiskModal, setShowRiskModal] = useState(false);
   const [modalCheckboxChecked, setModalCheckboxChecked] = useState(false);
@@ -232,10 +233,20 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
     return { parentDriver, childDrivers, peerItems };
   }, [node, allDrivers]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const handleCopyHwId = () => {
     navigator.clipboard?.writeText(node.hardwareId).catch(() => {});
     setCopiedHwId(true);
-    setTimeout(() => setCopiedHwId(false), 1800);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedHwId(false);
+    }, 1800);
   };
 
   // Mode B: Live Update Progress

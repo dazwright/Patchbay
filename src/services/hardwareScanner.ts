@@ -21,13 +21,7 @@ import {
   SdioExpertDeviceInfo,
   InstallTargetSpec,
 } from '../types/electron';
-
-// Shared Hardware ID prefix regexes aligned with `electron/utils.cjs`.
-const RE_PCI_PREFIX = /^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/;
-const RE_HDA_PREFIX = /^(HDAUDIO\\FUNC_01&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})/;
-const RE_USB_PREFIX = /^(USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})/;
-const RE_BTH_PREFIX = /^(BTH(?:HF|LE|MODEM|MS)?\\[A-Z0-9_&-]+)/;
-const RE_VEN_DEV = /(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|VID_[0-9A-F]{4}&PID_[0-9A-F]{4})/;
+import { extractCatalogQueryPrefix, normalizeHwPrefix } from './hwidUtils';
 
 /**
  * Resolves the authoritative installation target (source engine + `updateId`)
@@ -713,29 +707,6 @@ function inferCategory(name: string, cls: string): DriverCategory {
     return 'chipset';
   }
   return 'system';
-}
-
-/** Extracts `VEN_XXXX&DEV_YYYY` / `VID_XXXX&PID_YYYY` (or base PnP prefix) for fuzzy WUA matching. */
-function normalizeHwPrefix(hwId: string): string {
-  const upper = hwId.toUpperCase().trim();
-  const venDev = RE_VEN_DEV.exec(upper);
-  if (venDev) return venDev[1];
-  return upper.split('&SUBSYS')[0].split('&REV_')[0];
-}
-
-/** Extracts the Microsoft Update Catalog query prefix from a raw Hardware ID. */
-function extractCatalogQueryPrefix(hwId: string): string | null {
-  if (!hwId) return null;
-  const upper = hwId.toUpperCase().trim();
-  const pci = RE_PCI_PREFIX.exec(upper);
-  if (pci) return pci[1];
-  const hda = RE_HDA_PREFIX.exec(upper);
-  if (hda) return hda[1];
-  const usb = RE_USB_PREFIX.exec(upper);
-  if (usb) return usb[1];
-  const bth = RE_BTH_PREFIX.exec(upper);
-  if (bth) return bth[1].split('&REV_')[0];
-  return null;
 }
 
 /** Parses WMI `/Date(ms)/`, CIM `YYYYMMDD`, or standard ISO date values into `YYYY-MM-DD`. */
