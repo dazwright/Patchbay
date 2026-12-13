@@ -13,6 +13,14 @@ import type {
   DiskScanPayload,
   FolderUsageNode,
 } from './disk';
+import type {
+  AppLeftoverCleanupRequest,
+  AppLeftoverCleanupResult,
+  AppProgressEvent,
+  AppUninstallRequest,
+  AppUninstallResult,
+  InstalledAppsScanPayload,
+} from './apps';
 
 /** Pending driver update entry returned by the Windows Update Agent (WUA) COM API. */
 export interface WuaPendingDriverUpdate {
@@ -213,6 +221,13 @@ export interface ElectronAPI {
   ) => Promise<FolderUsageNode | null>;
   runDiskCleanup: (request: DiskCleanupRequest) => Promise<DiskCleanupResult>;
   onDiskProgress: (cb: (event: DiskProgressEvent) => void) => () => void;
+  scanInstalledApps: (opts?: {
+    includeSystemApps?: boolean;
+    includeWinget?: boolean;
+  }) => Promise<InstalledAppsScanPayload>;
+  uninstallApps: (request: AppUninstallRequest) => Promise<AppUninstallResult>;
+  cleanAppLeftovers: (request: AppLeftoverCleanupRequest) => Promise<AppLeftoverCleanupResult>;
+  onAppProgress: (cb: (event: AppProgressEvent) => void) => () => void;
 }
 
 declare global {

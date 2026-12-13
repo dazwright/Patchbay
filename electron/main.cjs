@@ -51,7 +51,7 @@ let mainWindow = null;
 /**
  * Safely forwards an IPC event from the main process to the active BrowserWindow.
  *
- * @param {'patch-progress' | 'sdio-progress' | 'disk-progress'} channel
+ * @param {'patch-progress' | 'sdio-progress' | 'disk-progress' | 'app-progress'} channel
  * @param {object} payload
  */
 function emitRendererEvent(channel, payload) {
@@ -1617,4 +1617,45 @@ ipcMain.handle('run-disk-cleanup', async (_event, request = {}) => {
     runElevatedScript: runElevatedPowerShellScript,
     onProgress: (ev) => emitRendererEvent('disk-progress', ev),
   });
+});
+
+// ---------------------------------------------------------------------------
+// IPC Handlers: Section 4 (Installed Apps Manager — Phase 4.0 Stubs)
+// ---------------------------------------------------------------------------
+
+ipcMain.handle('scan-installed-apps', async () => {
+  return {
+    scannedAt: new Date().toISOString(),
+    status: 'not_implemented',
+    apps: [],
+    totalInstalledCount: 0,
+    bloatwareCount: 0,
+    protectedHiddenCount: 0,
+    totalEstimatedBytes: 0,
+    wingetAvailable: false,
+    warnings: ['Installed Apps scanner is not yet enabled in this build.'],
+  };
+});
+
+ipcMain.handle('uninstall-apps', async () => {
+  return {
+    success: false,
+    outcomes: [],
+    leftovers: [],
+    logs: ['Installed Apps uninstaller is not yet enabled in this build.'],
+    error: 'NOT_IMPLEMENTED',
+  };
+});
+
+ipcMain.handle('clean-app-leftovers', async (_event, request = {}) => {
+  return {
+    success: false,
+    dryRun: Boolean(request?.dryRun),
+    totalBytesFreed: 0,
+    totalItemsRemoved: 0,
+    totalSkippedLocked: 0,
+    outcomes: [],
+    logs: ['Leftover cleanup is not yet enabled in this build.'],
+    error: 'NOT_IMPLEMENTED',
+  };
 });

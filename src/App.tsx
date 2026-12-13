@@ -1,13 +1,15 @@
 /**
  * @fileoverview Root application shell for PatchBay.
  *
- * Hosts the three modular PatchBay sections behind a unified CAD blueprint header:
+ * Hosts the four modular PatchBay sections behind a unified CAD blueprint header:
  *   - **01 · Driver Updates (`updates`)**: Live WMI + WUA + MS Catalog + SDIO scanning
  *     and SHA-256-verified elevated driver patching.
  *   - **02 · Driver Health (`health`)**: PnP fault codes, Event Log crashes, TDR resets,
  *     and BSOD minidump diagnostics (Phase 1).
  *   - **03 · Disk Usage (`disk`)**: Volume telemetry, allowlisted safe cleanup, and
  *     superseded OEM Driver Store reclamation (Phase 2).
+ *   - **04 · Installed Apps (`apps`)**: Win32/MSI + Store AppX + Winget inventory,
+ *     offline plain-English explanations, and safe leftover cleanup (Phase 4).
  */
 
 import React, { useState, useEffect } from 'react';
@@ -20,12 +22,13 @@ import { formatBytes } from './services/diskCleanerService';
 import { DriverUpdatesView } from './features/updates/DriverUpdatesView';
 import { DriverHealthView } from './features/health/DriverHealthView';
 import { DiskCleanerView } from './features/disk/DiskCleanerView';
+import { InstalledAppsView } from './features/apps/InstalledAppsView';
 
 const STORAGE_SECTION_KEY = 'patchbay_active_section_v1';
 
 /** Type guard validating persisted active-tab values read from `localStorage`. */
 function isValidSection(value: unknown): value is PatchBaySection {
-  return value === 'updates' || value === 'health' || value === 'disk';
+  return value === 'updates' || value === 'health' || value === 'disk' || value === 'apps';
 }
 
 /**
@@ -108,6 +111,14 @@ export default function App() {
           controller={diskCleaner}
           specs={driverUpdates.specs}
           onJumpToUpdates={() => setActiveSection('updates')}
+        />
+      )}
+
+      {activeSection === 'apps' && (
+        <InstalledAppsView
+          specs={driverUpdates.specs}
+          onJumpToUpdates={() => setActiveSection('updates')}
+          onJumpToDisk={() => setActiveSection('disk')}
         />
       )}
 

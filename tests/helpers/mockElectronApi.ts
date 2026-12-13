@@ -91,6 +91,33 @@ export function createMockElectronApi(overrides: Partial<ElectronAPI> = {}): Ele
       logs: [],
     }),
     onDiskProgress: vi.fn().mockReturnValue(() => {}),
+    scanInstalledApps: vi.fn().mockResolvedValue({
+      scannedAt: '2026-12-13T09:30:00.000Z',
+      status: 'ok',
+      apps: [],
+      totalInstalledCount: 0,
+      bloatwareCount: 0,
+      protectedHiddenCount: 0,
+      totalEstimatedBytes: 0,
+      wingetAvailable: true,
+      warnings: [],
+    }),
+    uninstallApps: vi.fn().mockResolvedValue({
+      success: true,
+      outcomes: [],
+      leftovers: [],
+      logs: [],
+    }),
+    cleanAppLeftovers: vi.fn().mockResolvedValue({
+      success: true,
+      dryRun: false,
+      totalBytesFreed: 0,
+      totalItemsRemoved: 0,
+      totalSkippedLocked: 0,
+      outcomes: [],
+      logs: [],
+    }),
+    onAppProgress: vi.fn().mockReturnValue(() => {}),
     ...overrides,
   };
 }
