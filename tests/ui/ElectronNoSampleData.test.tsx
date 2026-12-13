@@ -22,6 +22,7 @@ const FORBIDDEN_SAMPLE_STRINGS = [
   'Realtek 2.5Gb Ethernet Network',
   'BIOS 1.2.0.2',
   'Games & Media',
+  'Acme Plotter Spooler',
 ];
 
 describe('Electron desktop mode zero-sample-data & honest state guarantees', () => {
@@ -34,11 +35,13 @@ describe('Electron desktop mode zero-sample-data & honest state guarantees', () 
     const neverResolvingScan = vi.fn(() => new Promise<never>(() => {}));
     const neverResolvingHealth = vi.fn(() => new Promise<never>(() => {}));
     const neverResolvingDisk = vi.fn(() => new Promise<never>(() => {}));
+    const neverResolvingApps = vi.fn(() => new Promise<never>(() => {}));
 
     window.electronAPI = createMockElectronApi({
       scanPcDrivers: neverResolvingScan,
       scanDriverHealth: neverResolvingHealth,
       scanDiskUsage: neverResolvingDisk,
+      scanInstalledApps: neverResolvingApps,
     });
 
     render(<App />);

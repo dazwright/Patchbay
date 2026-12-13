@@ -141,6 +141,10 @@ export function useInstalledApps(
         }
 
         if (seq !== scanSeqRef.current) return null;
+        if (!result || !Array.isArray(result.apps)) {
+          setScanError('Installed apps scan returned an empty response.');
+          return null;
+        }
         setPayload(result);
         setSelectedAppId((prev) =>
           prev && result.apps.some((a) => a.id === prev) ? prev : result.apps[0]?.id ?? null
