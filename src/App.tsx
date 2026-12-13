@@ -18,6 +18,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { useDriverUpdates } from './hooks/useDriverUpdates';
 import { useDriverHealth } from './hooks/useDriverHealth';
 import { useDiskCleaner } from './hooks/useDiskCleaner';
+import { useInstalledApps } from './hooks/useInstalledApps';
 import { formatBytes } from './services/diskCleanerService';
 import { DriverUpdatesView } from './features/updates/DriverUpdatesView';
 import { DriverHealthView } from './features/health/DriverHealthView';
@@ -55,11 +56,12 @@ export default function App() {
     }
   }, [activeSection]);
 
-  // Keep all three section controllers mounted at root level so tab switching
+  // Keep all four section controllers mounted at root level so tab switching
   // never discards live scan telemetry or cancels active background syncs.
   const driverUpdates = useDriverUpdates();
   const driverHealth = useDriverHealth(driverUpdates.drivers);
   const diskCleaner = useDiskCleaner();
+  const installedApps = useInstalledApps(driverUpdates.drivers);
 
   const reclaimableLabel =
     diskCleaner.payload && diskCleaner.payload.totalReclaimableBytes > 0
@@ -82,6 +84,8 @@ export default function App() {
         stagedCount={driverUpdates.stagedNodes.length}
         healthFaultCount={driverHealth.payload?.summary.faultingDeviceCount}
         reclaimableLabel={reclaimableLabel}
+        installedAppCount={installedApps.payload?.totalInstalledCount}
+        bloatwareAppCount={installedApps.payload?.bloatwareCount}
         isScanning={driverUpdates.isScanning}
         isCheckingSdio={driverUpdates.isCheckingSdio}
         isExecuting={driverUpdates.isExecuting}
@@ -116,8 +120,10 @@ export default function App() {
 
       {activeSection === 'apps' && (
         <InstalledAppsView
+          controller={installedApps}
           specs={driverUpdates.specs}
           onJumpToUpdates={() => setActiveSection('updates')}
+          onJumpToDriver={handleJumpToDriver}
           onJumpToDisk={() => setActiveSection('disk')}
         />
       )}
