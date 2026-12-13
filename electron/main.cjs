@@ -30,6 +30,7 @@ const { execFile, spawn } = require('child_process');
 const sdio = require('./sdio.cjs');
 const driverHealth = require('./driverHealth.cjs');
 const diskCleaner = require('./diskCleaner.cjs');
+const appManager = require('./appManager.cjs');
 const {
   BROWSER_UA,
   resilientFetch,
@@ -1620,42 +1621,25 @@ ipcMain.handle('run-disk-cleanup', async (_event, request = {}) => {
 });
 
 // ---------------------------------------------------------------------------
-// IPC Handlers: Section 4 (Installed Apps Manager — Phase 4.0 Stubs)
+// IPC Handlers: Section 4 (Installed Apps Manager)
 // ---------------------------------------------------------------------------
 
-ipcMain.handle('scan-installed-apps', async () => {
-  return {
-    scannedAt: new Date().toISOString(),
-    status: 'not_implemented',
-    apps: [],
-    totalInstalledCount: 0,
-    bloatwareCount: 0,
-    protectedHiddenCount: 0,
-    totalEstimatedBytes: 0,
-    wingetAvailable: false,
-    warnings: ['Installed Apps scanner is not yet enabled in this build.'],
-  };
+ipcMain.handle('scan-installed-apps', async (_event, opts = {}) => {
+  return appManager.scanInstalledApps({
+    includeSystemApps: Boolean(opts?.includeSystemApps),
+    includeWinget: opts?.includeWinget !== false,
+  });
 });
 
-ipcMain.handle('uninstall-apps', async () => {
-  return {
-    success: false,
-    outcomes: [],
-    leftovers: [],
-    logs: ['Installed Apps uninstaller is not yet enabled in this build.'],
-    error: 'NOT_IMPLEMENTED',
-  };
+ipcMain.handle('uninstall-apps', async (_event, request = {}) => {
+  return appManager.uninstallApps(request, {
+    runElevatedScript: runElevatedPowerShellScript,
+    onProgress: (ev) => emitRendererEvent('app-progress', ev),
+  });
 });
 
 ipcMain.handle('clean-app-leftovers', async (_event, request = {}) => {
-  return {
-    success: false,
-    dryRun: Boolean(request?.dryRun),
-    totalBytesFreed: 0,
-    totalItemsRemoved: 0,
-    totalSkippedLocked: 0,
-    outcomes: [],
-    logs: ['Leftover cleanup is not yet enabled in this build.'],
-    error: 'NOT_IMPLEMENTED',
-  };
+  return appManager.cleanAppLeftovers(request, {
+    onProgress: (ev) => emitRendererEvent('app-progress', ev),
+  });
 });
