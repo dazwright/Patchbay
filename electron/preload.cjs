@@ -55,4 +55,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   analyzeFolderUsage: (rootPath, opts) => ipcRenderer.invoke('analyze-folder-usage', rootPath, opts),
   runDiskCleanup: (request) => ipcRenderer.invoke('run-disk-cleanup', request),
   onDiskProgress: (callback) => subscribeChannel('disk-progress', callback),
+
+  // Section 4: Installed Apps Manager
+  scanInstalledApps: (opts) => ipcRenderer.invoke('scan-installed-apps', opts),
+  uninstallApps: (request) => ipcRenderer.invoke('uninstall-apps', request),
+  cleanAppLeftovers: (request) => ipcRenderer.invoke('clean-app-leftovers', request),
+  onAppProgress: (callback) => subscribeChannel('app-progress', callback),
 });

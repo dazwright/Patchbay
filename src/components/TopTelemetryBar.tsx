@@ -1,7 +1,7 @@
 /**
- * @fileoverview Top telemetry header bar displaying PatchBay branding, 3-section
- * workspace switcher (`updates` | `health` | `disk`), live host OS/bus status,
- * and section-specific controls.
+ * @fileoverview Top telemetry header bar displaying PatchBay branding, 4-section
+ * workspace switcher (`updates` | `health` | `disk` | `apps`), live host OS/bus
+ * status, and section-specific controls.
  */
 
 import React from 'react';
@@ -13,12 +13,13 @@ import {
   Cpu,
   Activity,
   HardDrive,
+  AppWindow,
 } from 'lucide-react';
 import { PatchBayLogo } from './PatchBayLogo';
 import { SystemSpecs } from '../types/driver';
 
 /** Active workspace section identifiers shown in the top segmented switcher. */
-export type PatchBaySection = 'updates' | 'health' | 'disk';
+export type PatchBaySection = 'updates' | 'health' | 'disk' | 'apps';
 
 /** Props for {@link TopTelemetryBar}. */
 interface TopTelemetryBarProps {
@@ -29,6 +30,8 @@ interface TopTelemetryBarProps {
   stagedCount: number;
   healthFaultCount?: number;
   reclaimableLabel?: string;
+  installedAppCount?: number;
+  bloatwareAppCount?: number;
   isScanning: boolean;
   isCheckingSdio: boolean;
   isExecuting: boolean;
@@ -52,6 +55,8 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   stagedCount,
   healthFaultCount,
   reclaimableLabel,
+  installedAppCount,
+  bloatwareAppCount,
   isScanning,
   isCheckingSdio,
   isExecuting,
@@ -95,6 +100,19 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
       icon: <HardDrive className="w-3.5 h-3.5 shrink-0" />,
       badge: reclaimableLabel,
       badgeTone: 'sky',
+    },
+    {
+      id: 'apps',
+      label: 'Apps',
+      icon: <AppWindow className="w-3.5 h-3.5 shrink-0" />,
+      badge:
+        typeof bloatwareAppCount === 'number' && bloatwareAppCount > 0
+          ? String(bloatwareAppCount)
+          : typeof installedAppCount === 'number' && installedAppCount > 0
+          ? String(installedAppCount)
+          : undefined,
+      badgeTone:
+        typeof bloatwareAppCount === 'number' && bloatwareAppCount > 0 ? 'amber' : 'sky',
     },
   ];
 
@@ -259,7 +277,11 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             {specs.osBuild}
           </span>
           <span className="px-2.5 py-1 rounded bg-[#070D14] border border-[#38BDF8]/30 text-[#38BDF8] font-medium">
-            {activeSection === 'health' ? 'PC Health Check' : 'Disk Cleanup'}
+            {activeSection === 'health'
+              ? 'PC Health Check'
+              : activeSection === 'disk'
+              ? 'Disk Cleanup'
+              : 'Installed Apps'}
           </span>
         </div>
       )}
