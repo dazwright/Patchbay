@@ -183,12 +183,30 @@ export interface AppLeftoverOutcome {
 export interface AppLeftoverCleanupResult {
   success: boolean;
   dryRun: boolean;
+  canceledByUser?: boolean;
   totalBytesFreed: number;
   totalItemsRemoved: number;
   totalSkippedLocked: number;
   outcomes: AppLeftoverOutcome[];
   logs: string[];
   error?: string;
+}
+
+/** Persistent audit record of an application uninstalled through PatchBay. */
+export interface UninstalledAppRecord {
+  id: string;
+  appId: string;
+  name: string;
+  publisher: string;
+  version: string;
+  source: AppSource;
+  estimatedSizeBytes?: number;
+  uninstalledAt: string;
+  method?: 'winget' | 'msiexec' | 'uninstaller' | 'appx';
+  rebootRequired?: boolean;
+  leftoversRemovedCount: number;
+  leftoverBytesFreed: number;
+  leftoversSkippedLocked: number;
 }
 
 /** Streaming status update emitted on the `app-progress` IPC channel. */
