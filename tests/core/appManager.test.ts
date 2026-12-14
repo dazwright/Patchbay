@@ -444,4 +444,72 @@ describe('electron/appManager.cjs leftover path safety & isolated tmpdir cleanup
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('clears read-only file attributes and routes Program Files / ProgramData leftovers through elevated cleanup', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-apps-elev-'));
+    try {
+      const progFiles = path.join(tmpRoot, 'Program Files');
+      const localAppData = path.join(tmpRoot, 'AppData', 'Local');
+      const appReadOnlyDir = path.join(localAppData, 'ReadOnlyApp');
+      const adminAppDir = path.join(progFiles, 'AdminLeftoverApp');
+
+      fs.mkdirSync(appReadOnlyDir, { recursive: true });
+      fs.mkdirSync(adminAppDir, { recursive: true });
+
+      const roFile = path.join(appReadOnlyDir, 'locked-attr.dat');
+      fs.writeFileSync(roFile, Buffer.alloc(1024, 0x55));
+      fs.chmodSync(roFile, 0o444); // Read-only file in user space
+
+      const adminFile = path.join(adminAppDir, 'engine.dll');
+      fs.writeFileSync(adminFile, Buffer.alloc(4096, 0x66));
+
+      const fakeEnv = {
+        SystemRoot: 'C:\\Windows',
+        ProgramFiles: progFiles,
+        'ProgramFiles(x86)': path.join(tmpRoot, 'Program Files (x86)'),
+        ProgramData: path.join(tmpRoot, 'ProgramData'),
+        LOCALAPPDATA: localAppData,
+        APPDATA: path.join(tmpRoot, 'AppData', 'Roaming'),
+        USERPROFILE: tmpRoot,
+      };
+
+      expect(appManager.isAdminLeftoverPath(adminAppDir, fakeEnv)).toBe(true);
+      expect(appManager.isAdminLeftoverPath(appReadOnlyDir, fakeEnv)).toBe(false);
+
+      // Read-only user file should delete cleanly without falsely reporting skippedLocked.
+      const roStats = appManager.deleteVerifiedPathSafe(appReadOnlyDir);
+      expect(roStats.itemsRemoved).toBe(1);
+      expect(roStats.skippedLocked).toBe(0);
+      expect(roStats.rootRemoved).toBe(true);
+      expect(fs.existsSync(appReadOnlyDir)).toBe(false);
+
+      // Program Files leftover should invoke runElevatedScript and report honest UAC cancellation if declined.
+      const foundAdmin = appManager.discoverAppLeftovers(
+        { appId: 'app_admin01', appName: 'AdminLeftoverApp', installLocation: adminAppDir },
+        { env: fakeEnv, activeInstallLocations: [] }
+      );
+      expect(foundAdmin).toHaveLength(1);
+      appManager.__setTestCaches({ leftovers: foundAdmin });
+
+      let elevatedCalls = 0;
+      const canceledRes = await appManager.cleanAppLeftovers(
+        { leftoverIds: [foundAdmin[0].candidate.id], dryRun: false },
+        {
+          env: fakeEnv,
+          runElevatedScript: async () => {
+            elevatedCalls += 1;
+            return { error: new Error('Canceled'), stderr: 'canceled by the user', canceled: true };
+          },
+        }
+      );
+
+      expect(elevatedCalls).toBe(1);
+      expect(canceledRes.canceledByUser).toBe(true);
+      expect(canceledRes.error).toBe('UAC_CANCELED');
+      expect(canceledRes.totalSkippedLocked).toBe(0);
+      expect(canceledRes.outcomes[0].message).toMatch(/Administrator permission was canceled/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -1337,33 +1337,201 @@ function discoverAppLeftovers(uninstalledApp, opts = {}) {
  * @param {string} targetPath
  * @returns {{ bytesFreed: number, itemsRemoved: number, skippedLocked: number }}
  */
+/**
+ * Returns `true` when a verified leftover path resides under an admin-protected
+ * Windows location (`Program Files`, `Program Files (x86)`, or `ProgramData`)
+ * where unprivileged deletion typically fails with `EPERM`/`EACCES`.
+ *
+ * @param {string} canonicalPath
+ * @param {NodeJS.ProcessEnv} [env=process.env]
+ * @returns {boolean}
+ */
+function isAdminLeftoverPath(canonicalPath, env = process.env) {
+  const norm = normalizeComparePath(canonicalPath);
+  if (!norm) return false;
+  const adminRoots = [
+    normalizeComparePath(env.ProgramFiles || 'C:\\Program Files'),
+    normalizeComparePath(env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'),
+    normalizeComparePath(env.ProgramData || 'C:\\ProgramData'),
+  ].filter((r) => r.length > 3);
+  return adminRoots.some((root) => norm === root || norm.startsWith(`${root}\\`));
+}
+
+/**
+ * Generates an elevated PowerShell script that safely deletes verified
+ * server-resolved leftover files or directories without ever following symlinks
+ * or NTFS junctions, clearing Read-Only attributes and reporting genuinely
+ * locked files honestly.
+ *
+ * @param {{
+ *   resultJsonPath: string,
+ *   targets: Array<{ leftoverId: string, path: string, isFile: boolean }>,
+ * }} opts
+ * @returns {string}
+ */
+function buildElevatedLeftoverCleanupScript(opts) {
+  const safeOut = String(opts?.resultJsonPath || '').replace(/'/g, "''");
+  const targets = Array.isArray(opts?.targets) ? opts.targets : [];
+  const entriesPs = targets
+    .map((t) => {
+      const safeId = String(t.leftoverId || '').replace(/'/g, "''");
+      const safePath = String(t.path || '').replace(/'/g, "''");
+      const isFileLit = t.isFile ? '$true' : '$false';
+      return `  @{ id = '${safeId}'; path = '${safePath}'; isFile = ${isFileLit} }`;
+    })
+    .join(',\n');
+
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$resultPath = '" + safeOut + "'",
+    "$targets = @(",
+    entriesPs,
+    ")",
+    "$results = New-Object System.Collections.Generic.List[object]",
+    "",
+    "function Remove-SafeTree([string]$dirPath, [ref]$bytesRef, [ref]$removedRef, [ref]$lockedRef) {",
+    "  $dirItem = $null",
+    "  try { $dirItem = Get-Item -LiteralPath $dirPath -Force -ErrorAction Stop } catch { return }",
+    "  if (($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return }",
+    "  $children = @()",
+    "  try { $children = Get-ChildItem -LiteralPath $dirPath -Force -ErrorAction Stop } catch { $lockedRef.Value++; return }",
+    "  foreach ($child in $children) {",
+    "    if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }",
+    "    if ($child.PSIsContainer) {",
+    "      Remove-SafeTree $child.FullName $bytesRef $removedRef $lockedRef",
+    "    } else {",
+    "      $sz = [int64]$child.Length",
+    "      try {",
+    "        if (($child.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {",
+    "          $child.Attributes = $child.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)",
+    "        }",
+    "        Remove-Item -LiteralPath $child.FullName -Force -ErrorAction Stop",
+    "        $bytesRef.Value += $sz",
+    "        $removedRef.Value += 1",
+    "      } catch {",
+    "        $lockedRef.Value += 1",
+    "      }",
+    "    }",
+    "  }",
+    "  try {",
+    "    if (($dirItem.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {",
+    "      $dirItem.Attributes = $dirItem.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)",
+    "    }",
+    "    $remaining = @(Get-ChildItem -LiteralPath $dirPath -Force -ErrorAction SilentlyContinue)",
+    "    if ($remaining.Count -eq 0) {",
+    "      Remove-Item -LiteralPath $dirPath -Force -ErrorAction Stop",
+    "    }",
+    "  } catch {}",
+    "}",
+    "",
+    "foreach ($t in $targets) {",
+    "  $bytes = [int64]0",
+    "  $removed = [int]0",
+    "  $locked = [int]0",
+    "  $rootRemoved = $false",
+    "  if (-not (Test-Path -LiteralPath $t.path)) {",
+    "    $rootRemoved = $true",
+    "  } else {",
+    "    $item = Get-Item -LiteralPath $t.path -Force -ErrorAction SilentlyContinue",
+    "    if ($item -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {",
+    "      if ($t.isFile -or (-not $item.PSIsContainer)) {",
+    "        $sz = [int64]$item.Length",
+    "        try {",
+    "          if (($item.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {",
+    "            $item.Attributes = $item.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)",
+    "          }",
+    "          Remove-Item -LiteralPath $t.path -Force -ErrorAction Stop",
+    "          $bytes += $sz",
+    "          $removed += 1",
+    "        } catch {",
+    "          $locked += 1",
+    "        }",
+    "      } else {",
+    "        Remove-SafeTree $t.path ([ref]$bytes) ([ref]$removed) ([ref]$locked)",
+    "      }",
+    "    }",
+    "    $rootRemoved = -not (Test-Path -LiteralPath $t.path)",
+    "  }",
+    "  $results.Add([PSCustomObject]@{",
+    "    leftoverId = $t.id",
+    "    bytesFreed = $bytes",
+    "    itemsRemoved = $removed",
+    "    skippedLocked = $locked",
+    "    rootRemoved = $rootRemoved",
+    "  })",
+    "}",
+    "[PSCustomObject]@{ results = $results } | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $resultPath -Encoding UTF8",
+  ].join('\n');
+}
+
+/**
+ * Deletes a verified file or directory tree safely without following symlinks,
+ * clearing Read-Only attributes before retrying on `EPERM` and distinguishing
+ * permission denials (`EPERM`/`EACCES`) from genuinely locked files (`EBUSY`).
+ *
+ * @param {string} targetPath
+ * @returns {{
+ *   bytesFreed: number,
+ *   itemsRemoved: number,
+ *   skippedLocked: number,
+ *   permissionDenied: number,
+ *   rootRemoved: boolean,
+ * }}
+ */
 function deleteVerifiedPathSafe(targetPath) {
   let bytesFreed = 0;
   let itemsRemoved = 0;
   let skippedLocked = 0;
+  let permissionDenied = 0;
+
+  const tryUnlinkFile = (filePath, size) => {
+    try {
+      fs.unlinkSync(filePath);
+      bytesFreed += size;
+      itemsRemoved += 1;
+      return;
+    } catch (err) {
+      // On Windows, read-only files raise EPERM on unlink until writable bits are restored.
+      if (err && err.code === 'EPERM') {
+        try {
+          fs.chmodSync(filePath, 0o666);
+          fs.unlinkSync(filePath);
+          bytesFreed += size;
+          itemsRemoved += 1;
+          return;
+        } catch (retryErr) {
+          err = retryErr;
+        }
+      }
+      if (err && err.code === 'EBUSY') {
+        skippedLocked += 1;
+      } else if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        permissionDenied += 1;
+      } else {
+        skippedLocked += 1;
+      }
+    }
+  };
 
   let rootStat;
   try {
     rootStat = fs.lstatSync(targetPath);
   } catch {
-    return { bytesFreed, itemsRemoved, skippedLocked };
+    return { bytesFreed, itemsRemoved, skippedLocked, permissionDenied, rootRemoved: true };
   }
   if (rootStat.isSymbolicLink()) {
-    return { bytesFreed, itemsRemoved, skippedLocked };
+    return { bytesFreed, itemsRemoved, skippedLocked, permissionDenied, rootRemoved: false };
   }
 
   if (rootStat.isFile()) {
-    try {
-      const sz = rootStat.size || 0;
-      fs.unlinkSync(targetPath);
-      bytesFreed += sz;
-      itemsRemoved += 1;
-    } catch (err) {
-      if (err && ['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) {
-        skippedLocked += 1;
-      }
-    }
-    return { bytesFreed, itemsRemoved, skippedLocked };
+    tryUnlinkFile(targetPath, rootStat.size || 0);
+    return {
+      bytesFreed,
+      itemsRemoved,
+      skippedLocked,
+      permissionDenied,
+      rootRemoved: !fs.existsSync(targetPath),
+    };
   }
 
   const removeRecursive = (dirPath) => {
@@ -1371,7 +1539,9 @@ function deleteVerifiedPathSafe(targetPath) {
     try {
       entries = fs.readdirSync(dirPath, { withFileTypes: true });
     } catch (err) {
-      if (err && ['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        permissionDenied += 1;
+      } else {
         skippedLocked += 1;
       }
       return;
@@ -1390,28 +1560,39 @@ function deleteVerifiedPathSafe(targetPath) {
       if (st.isDirectory()) {
         removeRecursive(fullPath);
       } else if (st.isFile()) {
-        try {
-          const sz = st.size || 0;
-          fs.unlinkSync(fullPath);
-          bytesFreed += sz;
-          itemsRemoved += 1;
-        } catch (err) {
-          if (err && ['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) {
-            skippedLocked += 1;
-          }
-        }
+        tryUnlinkFile(fullPath, st.size || 0);
       }
     }
 
     try {
       fs.rmdirSync(dirPath);
-    } catch {
-      // Directory still holds a locked file or symlink; leave it intact honestly.
+    } catch (err) {
+      if (err && err.code === 'EPERM') {
+        try {
+          fs.chmodSync(dirPath, 0o777);
+          fs.rmdirSync(dirPath);
+          return;
+        } catch (retryErr) {
+          err = retryErr;
+        }
+      }
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        permissionDenied += 1;
+      } else if (err && err.code === 'EBUSY') {
+        skippedLocked += 1;
+      }
+      // ENOTEMPTY means a locked/protected child remains; already counted above.
     }
   };
 
   removeRecursive(targetPath);
-  return { bytesFreed, itemsRemoved, skippedLocked };
+  return {
+    bytesFreed,
+    itemsRemoved,
+    skippedLocked,
+    permissionDenied,
+    rootRemoved: !fs.existsSync(targetPath),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1807,6 +1988,12 @@ async function uninstallApps(request = {}, runtimeOpts = {}) {
         });
         log('uninstall', `${appName}: ${msg}`, { appId: rec.id, status: 'done' });
 
+        // Give child installer cleanup processes a brief moment to release handles
+        // before scanning for genuine leftover folders.
+        if (process.platform === 'win32') {
+          await new Promise((r) => setTimeout(r, 800));
+        }
+
         // Scan allowlisted leftover locations for this newly uninstalled app.
         log('leftover_scan', `Checking for leftover files from ${appName}...`, {
           appId: rec.id,
@@ -1886,12 +2073,20 @@ async function uninstallApps(request = {}, runtimeOpts = {}) {
 /**
  * Safely previews or deletes user-approved leftover files/folders resolved
  * strictly from `cachedLeftoversById` (re-validating every path before deletion).
+ * Automatically batches admin-protected leftovers (`Program Files`, `ProgramData`,
+ * or paths returning `EPERM`/`EACCES`) into a single UAC-elevated cleanup step.
  *
  * @param {{ leftoverIds?: string[], dryRun?: boolean }} request
- * @param {{ onProgress?: (event: object) => void, env?: NodeJS.ProcessEnv }} runtimeOpts
+ * @param {{
+ *   runElevatedScript?: (scriptPath: string) => Promise<{ error: Error | null, stderr: string, canceled: boolean }>,
+ *   onProgress?: (event: object) => void,
+ *   env?: NodeJS.ProcessEnv,
+ * }} runtimeOpts
  */
 async function cleanAppLeftovers(request = {}, runtimeOpts = {}) {
   const emit = typeof runtimeOpts.onProgress === 'function' ? runtimeOpts.onProgress : () => {};
+  const runElevatedScript = runtimeOpts.runElevatedScript;
+  const env = runtimeOpts.env || process.env;
   const dryRun = Boolean(request.dryRun);
   const ids = Array.from(
     new Set(
@@ -1906,6 +2101,10 @@ async function cleanAppLeftovers(request = {}, runtimeOpts = {}) {
   let totalBytesFreed = 0;
   let totalItemsRemoved = 0;
   let totalSkippedLocked = 0;
+  let canceledByUser = false;
+
+  /** @type {Array<{ leftoverId: string, rec: object, canonicalPath: string, isFile: boolean, partialOutcomeIdx: number }>} */
+  const needsElevationQueue = [];
 
   for (const leftoverId of ids) {
     const rec = cachedLeftoversById.get(leftoverId);
@@ -1929,7 +2128,7 @@ async function cleanAppLeftovers(request = {}, runtimeOpts = {}) {
       kind: rec.kind,
       activeInstallLocations: cachedAllInstallLocations,
       uninstalledAppInstallLocation: rec.uninstalledAppInstallLocation,
-      env: runtimeOpts.env,
+      env,
     });
 
     if (!check.safe || !check.canonicalPath) {
@@ -1963,6 +2162,30 @@ async function cleanAppLeftovers(request = {}, runtimeOpts = {}) {
       continue;
     }
 
+    const isFile = rec.kind === 'start_menu_shortcut';
+
+    // Queue admin-protected locations directly for one combined elevated pass.
+    if (isAdminLeftoverPath(check.canonicalPath, env) && typeof runElevatedScript === 'function') {
+      const idx = outcomes.length;
+      outcomes.push({
+        leftoverId,
+        displayPath: check.canonicalPath,
+        status: 'skipped',
+        bytesFreed: 0,
+        itemsRemoved: 0,
+        skippedLocked: 0,
+        message: 'Waiting for administrator permission...',
+      });
+      needsElevationQueue.push({
+        leftoverId,
+        rec,
+        canonicalPath: check.canonicalPath,
+        isFile,
+        partialOutcomeIdx: idx,
+      });
+      continue;
+    }
+
     emit({
       type: 'leftover_clean',
       appId: rec.candidate.appId,
@@ -1973,14 +2196,47 @@ async function cleanAppLeftovers(request = {}, runtimeOpts = {}) {
     const stats = deleteVerifiedPathSafe(check.canonicalPath);
     totalBytesFreed += stats.bytesFreed;
     totalItemsRemoved += stats.itemsRemoved;
-    totalSkippedLocked += stats.skippedLocked;
+
+    // If unprivileged deletion hit permissionDenied (EPERM/EACCES) and we can elevate,
+    // retry remaining files in the combined administrator pass instead of falsely claiming they are locked.
+    if (stats.permissionDenied > 0 && !stats.rootRemoved && typeof runElevatedScript === 'function') {
+      const idx = outcomes.length;
+      outcomes.push({
+        leftoverId,
+        displayPath: check.canonicalPath,
+        status: stats.itemsRemoved > 0 ? 'partial' : 'skipped',
+        bytesFreed: stats.bytesFreed,
+        itemsRemoved: stats.itemsRemoved,
+        skippedLocked: stats.skippedLocked,
+        message: 'Retrying protected files with administrator permission...',
+      });
+      needsElevationQueue.push({
+        leftoverId,
+        rec,
+        canonicalPath: check.canonicalPath,
+        isFile,
+        partialOutcomeIdx: idx,
+      });
+      continue;
+    }
+
+    const lockedCount = stats.skippedLocked + stats.permissionDenied;
+    totalSkippedLocked += lockedCount;
 
     const status =
-      stats.skippedLocked > 0 ? (stats.itemsRemoved > 0 ? 'partial' : 'skipped') : 'done';
+      stats.rootRemoved || lockedCount === 0
+        ? 'done'
+        : stats.itemsRemoved > 0
+        ? 'partial'
+        : 'skipped';
     const message =
-      stats.skippedLocked > 0
-        ? `Removed ${stats.itemsRemoved} file(s); ${stats.skippedLocked} locked file(s) skipped.`
-        : `Removed ${stats.itemsRemoved} leftover file(s).`;
+      status === 'done'
+        ? stats.itemsRemoved > 0
+          ? `Removed ${stats.itemsRemoved} leftover file(s).`
+          : 'Removed leftover folder.'
+        : stats.permissionDenied > 0
+        ? `Administrator permission required to remove ${stats.permissionDenied} protected file(s).`
+        : `Removed ${stats.itemsRemoved} file(s); ${stats.skippedLocked} file(s) currently in use were skipped.`;
 
     outcomes.push({
       leftoverId,
@@ -1988,7 +2244,7 @@ async function cleanAppLeftovers(request = {}, runtimeOpts = {}) {
       status,
       bytesFreed: stats.bytesFreed,
       itemsRemoved: stats.itemsRemoved,
-      skippedLocked: stats.skippedLocked,
+      skippedLocked: lockedCount,
       message,
     });
     logs.push(`${check.canonicalPath}: ${message}`);
@@ -2004,14 +2260,133 @@ async function cleanAppLeftovers(request = {}, runtimeOpts = {}) {
     }
   }
 
+  // Combined UAC-elevated cleanup pass for Program Files / ProgramData / permission-denied targets.
+  if (!dryRun && needsElevationQueue.length > 0 && typeof runElevatedScript === 'function') {
+    emit({
+      type: 'leftover_clean',
+      status: 'running',
+      message: `Requesting administrator permission to remove ${needsElevationQueue.length} protected leftover item(s)...`,
+    });
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-leftover-elev-'));
+    try {
+      const outPath = path.join(tmpDir, 'leftover-result.json');
+      const scriptPath = path.join(tmpDir, 'leftover-clean.ps1');
+      const scriptText = buildElevatedLeftoverCleanupScript({
+        resultJsonPath: outPath,
+        targets: needsElevationQueue.map((item) => ({
+          leftoverId: item.leftoverId,
+          path: item.canonicalPath,
+          isFile: item.isFile,
+        })),
+      });
+      fs.writeFileSync(scriptPath, scriptText, 'utf8');
+
+      const elevRes = await runElevatedScript(scriptPath);
+      if (elevRes.canceled) {
+        canceledByUser = true;
+        for (const item of needsElevationQueue) {
+          const prev = outcomes[item.partialOutcomeIdx];
+          const msg = 'Administrator permission was canceled, so this protected leftover folder was not removed.';
+          outcomes[item.partialOutcomeIdx] = {
+            ...prev,
+            status: prev.itemsRemoved > 0 ? 'partial' : 'skipped',
+            message: msg,
+          };
+          logs.push(`${item.canonicalPath}: ${msg}`);
+        }
+      } else {
+        let parsedRows = [];
+        if (fs.existsSync(outPath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(outPath, 'utf8').replace(/^\uFEFF/, ''));
+            const rows = parsed?.results;
+            parsedRows = Array.isArray(rows) ? rows : rows ? [rows] : [];
+          } catch {
+            parsedRows = [];
+          }
+        }
+        const byId = new Map(parsedRows.map((r) => [r.leftoverId, r]));
+
+        for (const item of needsElevationQueue) {
+          const prev = outcomes[item.partialOutcomeIdx];
+          const row = byId.get(item.leftoverId);
+          if (!row) {
+            const msg = elevRes.stderr || 'Could not verify elevated leftover cleanup result.';
+            outcomes[item.partialOutcomeIdx] = { ...prev, status: 'failed', message: msg };
+            logs.push(`${item.canonicalPath}: ${msg}`);
+            continue;
+          }
+
+          const addBytes = Number(row.bytesFreed) || 0;
+          const addRemoved = Number(row.itemsRemoved) || 0;
+          const elevLocked = Number(row.skippedLocked) || 0;
+          const rootRemoved = Boolean(row.rootRemoved);
+
+          totalBytesFreed += addBytes;
+          totalItemsRemoved += addRemoved;
+          totalSkippedLocked += prev.skippedLocked + elevLocked;
+
+          const combinedBytes = prev.bytesFreed + addBytes;
+          const combinedRemoved = prev.itemsRemoved + addRemoved;
+          const combinedLocked = prev.skippedLocked + elevLocked;
+
+          const status =
+            rootRemoved || combinedLocked === 0
+              ? 'done'
+              : combinedRemoved > 0
+              ? 'partial'
+              : 'skipped';
+          const message =
+            status === 'done'
+              ? combinedRemoved > 0
+                ? `Removed ${combinedRemoved} leftover file(s) with administrator permission.`
+                : 'Removed leftover folder with administrator permission.'
+              : `Removed ${combinedRemoved} file(s); ${combinedLocked} file(s) still locked by Windows or a running process were skipped (restart your PC to clear remaining locks).`;
+
+          outcomes[item.partialOutcomeIdx] = {
+            leftoverId: item.leftoverId,
+            displayPath: item.canonicalPath,
+            status,
+            bytesFreed: combinedBytes,
+            itemsRemoved: combinedRemoved,
+            skippedLocked: combinedLocked,
+            message,
+          };
+          logs.push(`${item.canonicalPath}: ${message}`);
+          emit({
+            type: 'leftover_clean',
+            appId: item.rec.candidate.appId,
+            status: status === 'done' ? 'done' : 'skipped',
+            message: `${item.canonicalPath}: ${message}`,
+          });
+
+          if (status === 'done') {
+            cachedLeftoversById.delete(item.leftoverId);
+          }
+        }
+      }
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // Ignore temp cleanup failures.
+      }
+    }
+  }
+
   return {
     success: outcomes.some((o) => o.status === 'done' || o.status === 'partial') || ids.length === 0,
     dryRun,
+    ...(canceledByUser ? { canceledByUser: true } : {}),
     totalBytesFreed,
     totalItemsRemoved,
     totalSkippedLocked,
     outcomes,
     logs,
+    ...(canceledByUser && !outcomes.some((o) => o.status === 'done' || o.status === 'partial')
+      ? { error: 'UAC_CANCELED' }
+      : {}),
   };
 }
 
@@ -2045,6 +2420,8 @@ module.exports = {
   validateLeftoverPath,
   deriveAppFolderCandidates,
   discoverAppLeftovers,
+  isAdminLeftoverPath,
+  buildElevatedLeftoverCleanupScript,
   deleteVerifiedPathSafe,
   planUninstallExecution,
   buildAppScanPowerShellScript,

@@ -1696,6 +1696,7 @@ ipcMain.handle('uninstall-apps', async (_event, request = {}) => {
 
 ipcMain.handle('clean-app-leftovers', async (_event, request = {}) => {
   return appManager.cleanAppLeftovers(request, {
+    runElevatedScript: runElevatedPowerShellScript,
     onProgress: (ev) => emitRendererEvent('app-progress', ev),
   });
 });

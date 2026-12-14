@@ -127,6 +127,20 @@ function extractAllPowerShellScripts(): Array<{ name: string; script: string }> 
         silent: true,
       }),
     },
+    {
+      name: 'appManager.cjs::buildElevatedLeftoverCleanupScript',
+      script: appManager.buildElevatedLeftoverCleanupScript({
+        resultJsonPath: 'C:\\Temp\\leftover-result.json',
+        targets: [
+          { leftoverId: 'lft_001', path: 'C:\\Program Files\\OldApp', isFile: false },
+          {
+            leftoverId: 'lft_002',
+            path: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\OldApp.lnk',
+            isFile: true,
+          },
+        ],
+      }),
+    },
   ];
 }
 
