@@ -104,6 +104,7 @@ export default function App() {
         reclaimableLabel={reclaimableLabel}
         installedAppCount={installedApps.payload?.totalInstalledCount}
         bloatwareAppCount={installedApps.payload?.bloatwareCount}
+        queuedAppNames={installedApps.queuedApps.map((a) => a.name)}
         isScanning={driverUpdates.isScanning}
         isCheckingSdio={driverUpdates.isCheckingSdio}
         isExecuting={driverUpdates.isExecuting}

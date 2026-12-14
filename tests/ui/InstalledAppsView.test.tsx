@@ -16,7 +16,6 @@ import type { InstalledAppsScanPayload } from '../../src/types/apps';
 
 const MB = 1024 ** 2;
 
-/** Minimal system specs fixture passed into `InstalledAppsView`. */
 const sampleSpecs: SystemSpecs = {
   osName: 'Windows 11 Pro 64-bit',
   osBuild: 'Windows 11 Build 26100',
@@ -31,7 +30,6 @@ const sampleSpecs: SystemSpecs = {
   hardwareProbedViaBrowser: false,
 };
 
-/** Single NVIDIA driver node used to verify driver-suite cross-linking to Section 01. */
 const sampleDrivers: DriverItem[] = [
   {
     id: 'drv-nvidia-gpu',
@@ -59,7 +57,6 @@ const sampleDrivers: DriverItem[] = [
   },
 ];
 
-/** Representative scan payload covering bloatware, driver suites, runtimes, and Store apps. */
 const richAppsPayload: InstalledAppsScanPayload = {
   scannedAt: '2026-12-13T10:00:00.000Z',
   status: 'ok',
@@ -148,7 +145,6 @@ const richAppsPayload: InstalledAppsScanPayload = {
   ],
 };
 
-/** Test wrapper that wires the real `useInstalledApps` hook into `InstalledAppsView`. */
 function Harness({
   onJumpToUpdates = () => {},
   onJumpToDriver = () => {},
@@ -172,7 +168,35 @@ function Harness({
 
 describe('InstalledAppsView (Section 04 UI)', () => {
   beforeEach(() => {
+    localStorage.clear();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('does not auto-select the first app by default and populates the inspector when a checkbox is ticked', async () => {
+    window.electronAPI = createMockElectronApi({
+      scanInstalledApps: vi.fn().mockResolvedValue(richAppsPayload),
+    });
+
+    render(<Harness />);
+
+    await waitFor(() => {
+      expect(screen.getByText('McAfee LiveSafe')).toBeInTheDocument();
+    });
+
+    // Inspector must start empty so users cannot accidentally uninstall apps[0].
+    const inspector = screen.getByLabelText('App inspector');
+    expect(within(inspector).getByText(/Select an App to Inspect/i)).toBeInTheDocument();
+    expect(within(inspector).queryByRole('button', { name: /Uninstall/i })).not.toBeInTheDocument();
+
+    // Ticking a checkbox populates that exact app in the inspector AND queues it.
+    fireEvent.click(screen.getByRole('checkbox', { name: /Select Microsoft News for batch uninstall/i }));
+    expect(within(inspector).getByRole('heading', { name: 'Microsoft News' })).toBeInTheDocument();
+    expect(within(inspector).getByRole('button', { name: /Uninstall Microsoft News/i })).toBeInTheDocument();
+
+    // Ticking a second checkbox links the inspector Uninstall button directly to the queue.
+    fireEvent.click(screen.getByRole('checkbox', { name: /Select McAfee LiveSafe for batch uninstall/i }));
+    expect(within(inspector).getByRole('heading', { name: 'McAfee LiveSafe' })).toBeInTheDocument();
+    expect(within(inspector).getByRole('button', { name: /Uninstall Queue \(2\)/i })).toBeInTheDocument();
   });
 
   it('filters apps, shows loud warnings on runtimes/driver suites, and deep-links driver suites to Drivers', async () => {
@@ -265,7 +289,7 @@ describe('InstalledAppsView (Section 04 UI)', () => {
 
     // Open confirm modal for Microsoft Store -> confirm button must stay disabled until Expert override checked
     fireEvent.click(screen.getByText('Microsoft Store'));
-    fireEvent.click(screen.getByRole('button', { name: /Uninstall App/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Uninstall Microsoft Store/i }));
 
     const dialog = screen.getByRole('dialog');
     const confirmBtn = within(dialog).getByRole('button', { name: /Uninstall 1 App/i });
@@ -287,14 +311,26 @@ describe('InstalledAppsView (Section 04 UI)', () => {
     });
   });
 
-  it('executes sequential batch uninstall and opens LeftoverReviewModal with locked-file reporting', async () => {
+  it('executes sequential batch uninstall, cleans leftovers, and records entries in persistent Uninstall History', async () => {
     const scanInstalledApps = vi.fn().mockResolvedValue(richAppsPayload);
     const uninstallApps = vi.fn().mockResolvedValue({
       success: true,
       restorePointStatus: 'created',
       outcomes: [
-        { appId: 'app_mcafee01', appName: 'McAfee LiveSafe', status: 'done', message: 'Uninstalled.' },
-        { appId: 'app_news04', appName: 'Microsoft News', status: 'done', message: 'Uninstalled.' },
+        {
+          appId: 'app_mcafee01',
+          appName: 'McAfee LiveSafe',
+          status: 'done',
+          method: 'uninstaller',
+          message: 'Uninstalled.',
+        },
+        {
+          appId: 'app_news04',
+          appName: 'Microsoft News',
+          status: 'done',
+          method: 'appx',
+          message: 'Uninstalled.',
+        },
       ],
       leftovers: [
         {
@@ -340,12 +376,13 @@ describe('InstalledAppsView (Section 04 UI)', () => {
       expect(screen.getAllByText('McAfee LiveSafe').length).toBeGreaterThan(0);
     });
 
-    // Queue two apps via table checkboxes
+    // Queue two apps via table checkboxes and click the linked Uninstall Queue button in the inspector drawer
     fireEvent.click(screen.getByRole('checkbox', { name: /Select McAfee LiveSafe for batch uninstall/i }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Select Microsoft News for batch uninstall/i }));
 
-    // Open confirmation modal from sticky batch queue bar
-    fireEvent.click(screen.getByRole('button', { name: /Uninstall 2 Queued/i }));
+    const inspector = screen.getByLabelText('App inspector');
+    fireEvent.click(within(inspector).getByRole('button', { name: /Uninstall Queue \(2\)/i }));
+
     const confirmDialog = screen.getByRole('dialog');
     fireEvent.click(within(confirmDialog).getByRole('button', { name: /Uninstall 2 Apps/i }));
 
@@ -372,6 +409,15 @@ describe('InstalledAppsView (Section 04 UI)', () => {
       });
       expect(screen.getByText(/1 file\(s\) were in use by another program and safely skipped/i)).toBeInTheDocument();
     });
+
+    // Close LeftoverReviewModal and verify both apps were logged in Uninstall History
+    fireEvent.click(screen.getByRole('button', { name: /Keep Files & Close/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Uninstall History \(2\)/i }));
+
+    const historyPanel = screen.getByLabelText('Uninstall history');
+    expect(within(historyPanel).getByText('McAfee LiveSafe')).toBeInTheDocument();
+    expect(within(historyPanel).getByText('Microsoft News')).toBeInTheDocument();
+    expect(within(historyPanel).getByText(/17 leftover file\(s\) cleaned/i)).toBeInTheDocument();
   });
 
   it('honestly blocks live uninstalls in browser preview mode', async () => {
@@ -381,7 +427,10 @@ describe('InstalledAppsView (Section 04 UI)', () => {
       expect(screen.getByText(/Browser preview mode: showing sample installed apps/i)).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Uninstall App/i }));
+    // Explicitly click an app first (none is pre-selected by default)
+    fireEvent.click(screen.getByText('McAfee LiveSafe'));
+    fireEvent.click(screen.getByRole('button', { name: /Uninstall McAfee LiveSafe/i }));
+
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText(/Browser Preview Mode:/i)).toBeInTheDocument();
 

@@ -149,4 +149,31 @@ describe('PatchBay 4-section shell navigation', () => {
     expect(scanDiskUsage).toHaveBeenCalledTimes(1);
     expect(scanInstalledApps).toHaveBeenCalledTimes(1);
   });
+
+  it('shows queued app names in the top bar and clears the queue when the Apps window is reloaded', async () => {
+    render(<App />);
+
+    const appsTab = screen.getByRole('tab', { name: /^apps/i });
+    const updatesTab = screen.getByRole('tab', { name: /drivers/i });
+
+    fireEvent.click(appsTab);
+    await waitFor(() => {
+      expect(screen.getByText('McAfee LiveSafe')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Uninstall Queue: Empty/i)).toBeInTheDocument();
+
+    // Queue an app and verify the top bar displays its name
+    fireEvent.click(screen.getByRole('checkbox', { name: /Select McAfee LiveSafe for batch uninstall/i }));
+    const topQueue = screen.getByLabelText('Apps in uninstall queue');
+    expect(topQueue).toHaveTextContent('Queue (1):');
+    expect(topQueue).toHaveTextContent('McAfee LiveSafe');
+
+    // Leaving Apps and reloading the Apps window clears the queue automatically
+    fireEvent.click(updatesTab);
+    fireEvent.click(appsTab);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Uninstall Queue: Empty/i)).toBeInTheDocument();
+    });
+  });
 });
