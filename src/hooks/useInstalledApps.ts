@@ -1,8 +1,8 @@
 /**
  * @fileoverview Stateful React hook encapsulating Section 4 (Installed Apps
  * Manager): Win32/MSI + Store + Winget discovery, driver cross-linking,
- * sequential uninstall batch queuing, live `onAppProgress` streaming, and
- * previewed leftover file cleanup.
+ * sequential uninstall batch queuing, live `onAppProgress` streaming,
+ * previewed leftover file cleanup, and persistent Uninstall History records.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -15,6 +15,7 @@ import type {
   InstalledAppItem,
   InstalledAppsScanPayload,
   LeftoverCandidate,
+  UninstalledAppRecord,
 } from '../types/apps';
 import {
   correlateAppsWithDrivers,
@@ -23,7 +24,29 @@ import {
   runPreviewUninstallBlocked,
 } from '../services/appManagerService';
 
-/** Optional mount-time behavior flags for {@link useInstalledApps}. */
+const STORAGE_UNINSTALL_HISTORY_KEY = 'patchbay_uninstall_history_v1';
+const MAX_HISTORY_RECORDS = 200;
+
+/** Loads persisted uninstall history records safely from `localStorage`. */
+function loadUninstallHistory(): UninstalledAppRecord[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_UNINSTALL_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is UninstalledAppRecord =>
+        !!item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.name === 'string' &&
+        typeof item.uninstalledAt === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
 export interface UseInstalledAppsOptions {
   /** When `true` (default), scans installed apps on mount. */
   autoScan?: boolean;
@@ -51,6 +74,8 @@ export interface InstalledAppsController {
   lastUninstallResult: AppUninstallResult | null;
   pendingLeftovers: LeftoverCandidate[];
   lastLeftoverResult: AppLeftoverCleanupResult | null;
+  uninstallHistory: UninstalledAppRecord[];
+  clearUninstallHistory: () => void;
   runAppScan: (opts?: { includeSystemApps?: boolean }) => Promise<InstalledAppsScanPayload | null>;
   executeUninstall: (request: AppUninstallRequest) => Promise<AppUninstallResult | null>;
   executeLeftoverCleanup: (
@@ -63,7 +88,7 @@ export interface InstalledAppsController {
 
 /**
  * Root-mounted controller for Section 04 (Installed Apps Manager) so scan state
- * and queued selections persist across PatchBay tab switches.
+ * and uninstall history persist across PatchBay tab switches.
  */
 export function useInstalledApps(
   drivers: DriverItem[] = [],
@@ -77,6 +102,8 @@ export function useInstalledApps(
   const [scanError, setScanError] = useState<string | null>(null);
   const [includeSystemApps, setIncludeSystemAppsState] = useState<boolean>(false);
 
+  // Never pre-select the first app automatically so users cannot accidentally
+  // uninstall an unintended program without explicitly picking it first.
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
   const [queuedAppIds, setQueuedAppIds] = useState<string[]>([]);
 
@@ -88,15 +115,25 @@ export function useInstalledApps(
   const [lastLeftoverResult, setLastLeftoverResult] = useState<AppLeftoverCleanupResult | null>(
     null
   );
+  const [uninstallHistory, setUninstallHistory] = useState<UninstalledAppRecord[]>(() =>
+    loadUninstallHistory()
+  );
 
-  // Monotonic scan token used to discard stale out-of-order scan responses.
   const scanSeqRef = useRef(0);
-  // Mirror latest system-apps toggle so callbacks read it without re-creating `runAppScan`.
   const includeSystemAppsRef = useRef(includeSystemApps);
   includeSystemAppsRef.current = includeSystemApps;
+  const pendingLeftoversRef = useRef(pendingLeftovers);
+  pendingLeftoversRef.current = pendingLeftovers;
 
-  // Subscribe to streaming main-process uninstall and leftover cleanup events,
-  // capping the rolling ring buffer at 200 entries to keep rendering fast.
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_UNINSTALL_HISTORY_KEY, JSON.stringify(uninstallHistory));
+    } catch {
+      // Ignore storage quota or restricted-mode errors.
+    }
+  }, [uninstallHistory]);
+
+  // Subscribe to streaming main-process uninstall and leftover cleanup events.
   useEffect(() => {
     if (!isElectron || !window.electronAPI?.onAppProgress) return;
     return window.electronAPI.onAppProgress((event) => {
@@ -144,18 +181,14 @@ export function useInstalledApps(
           result = getPreviewInstalledAppsPayload({ includeSystemApps: showSystem });
         }
 
-        // Drop response if a newer scan started while this IPC call was in flight.
         if (seq !== scanSeqRef.current) return null;
         if (!result || !Array.isArray(result.apps)) {
           setScanError('Installed apps scan returned an empty response.');
           return null;
         }
         setPayload(result);
-        // Preserve current inspector selection if the app still exists; otherwise pick the first row.
-        setSelectedAppId((prev) =>
-          prev && result.apps.some((a) => a.id === prev) ? prev : result.apps[0]?.id ?? null
-        );
-        // Prune any queued IDs that were removed or hidden by the new scan.
+        // Preserve explicit selection only if that app still exists; never default to apps[0].
+        setSelectedAppId((prev) => (prev && result.apps.some((a) => a.id === prev) ? prev : null));
         setQueuedAppIds((prev) => prev.filter((id) => result.apps.some((a) => a.id === id)));
         if (result.error) {
           setScanError(result.error);
@@ -185,19 +218,34 @@ export function useInstalledApps(
     [runAppScan]
   );
 
-  /** Toggles an app's membership in the sequential batch-uninstall queue. */
+  /**
+   * Toggles an app in the sequential uninstall queue AND focuses it in the
+   * right-hand App Inspector Drawer so both panels stay strictly synchronized.
+   */
   const toggleQueueApp = useCallback((appId: string) => {
+    setSelectedAppId(appId);
     setQueuedAppIds((prev) =>
       prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId]
     );
   }, []);
 
-  /** Empties the batch-uninstall queue without affecting the current inspector selection. */
   const clearQueue = useCallback(() => {
     setQueuedAppIds([]);
   }, []);
 
-  /** Executes a sequential uninstall batch and opens leftover review if leftovers were found. */
+  const clearUninstallHistory = useCallback(() => {
+    setUninstallHistory([]);
+  }, []);
+
+  const apps = useMemo(
+    () => correlateAppsWithDrivers(payload?.apps ?? [], drivers),
+    [payload, drivers]
+  );
+
+  const appsRef = useRef(apps);
+  appsRef.current = apps;
+
+  /** Executes a sequential uninstall batch, records uninstalled apps, and surfaces leftovers. */
   const executeUninstall = useCallback(
     async (request: AppUninstallRequest): Promise<AppUninstallResult | null> => {
       if (!request.appIds || request.appIds.length === 0) return null;
@@ -205,6 +253,9 @@ export function useInstalledApps(
       setProgressEvents([]);
       setLastUninstallResult(null);
       setLastLeftoverResult(null);
+
+      // Snapshot metadata before uninstallation + rescan removes these apps from the live list.
+      const snapshotById = new Map(appsRef.current.map((a) => [a.id, a]));
 
       try {
         let result: AppUninstallResult;
@@ -223,11 +274,42 @@ export function useInstalledApps(
         }
 
         setLastUninstallResult(result);
+
+        // Append every successfully removed app to the persistent Uninstall History log.
+        const completedAt = new Date().toISOString();
+        const newRecords: UninstalledAppRecord[] = (result.outcomes || [])
+          .filter((o) => o.status === 'done')
+          .map((o, idx) => {
+            const snap = snapshotById.get(o.appId);
+            return {
+              id: `hist_${Date.now()}_${idx}_${o.appId}`,
+              appId: o.appId,
+              name: snap?.name || o.appName,
+              publisher: snap?.publisher || 'Unknown Publisher',
+              version: snap?.version || 'Unknown',
+              source: snap?.source || 'win32',
+              ...(typeof snap?.estimatedSizeBytes === 'number'
+                ? { estimatedSizeBytes: snap.estimatedSizeBytes }
+                : {}),
+              uninstalledAt: completedAt,
+              method: o.method,
+              rebootRequired: o.rebootRequired,
+              leftoversRemovedCount: 0,
+              leftoverBytesFreed: 0,
+              leftoversSkippedLocked: 0,
+            };
+          });
+
+        if (newRecords.length > 0) {
+          setUninstallHistory((prev) => [...newRecords, ...prev].slice(0, MAX_HISTORY_RECORDS));
+        }
+
         if (result.leftovers && result.leftovers.length > 0) {
           setPendingLeftovers(result.leftovers);
         }
         if (result.success) {
           setQueuedAppIds((prev) => prev.filter((id) => !request.appIds.includes(id)));
+          setSelectedAppId((prev) => (prev && request.appIds.includes(prev) ? null : prev));
           await runAppScan();
         }
         return result;
@@ -255,6 +337,8 @@ export function useInstalledApps(
       if (leftoverIds.length === 0) return null;
       setIsCleaningLeftovers(true);
 
+      const leftoverAppMap = new Map(pendingLeftoversRef.current.map((l) => [l.id, l.appId]));
+
       try {
         let result: AppLeftoverCleanupResult;
         if (isElectron && window.electronAPI?.cleanAppLeftovers) {
@@ -275,12 +359,45 @@ export function useInstalledApps(
         }
 
         setLastLeftoverResult(result);
-        // Keep failed/locked leftover items visible for retry, removing only completed ones.
-        if (!dryRun && result.success) {
+        if (!dryRun) {
+          // Update matching Uninstall History records with cleaned leftover totals.
+          const deltaByAppId = new Map<
+            string,
+            { removed: number; bytes: number; locked: number }
+          >();
+          for (const outcome of result.outcomes || []) {
+            const appId = leftoverAppMap.get(outcome.leftoverId);
+            if (!appId) continue;
+            const prev = deltaByAppId.get(appId) ?? { removed: 0, bytes: 0, locked: 0 };
+            prev.removed += outcome.itemsRemoved || 0;
+            prev.bytes += outcome.bytesFreed || 0;
+            prev.locked += outcome.skippedLocked || 0;
+            deltaByAppId.set(appId, prev);
+          }
+
+          if (deltaByAppId.size > 0) {
+            setUninstallHistory((prev) => {
+              const updatedApps = new Set<string>();
+              return prev.map((rec) => {
+                const delta = deltaByAppId.get(rec.appId);
+                if (!delta || updatedApps.has(rec.appId)) return rec;
+                updatedApps.add(rec.appId);
+                return {
+                  ...rec,
+                  leftoversRemovedCount: rec.leftoversRemovedCount + delta.removed,
+                  leftoverBytesFreed: rec.leftoverBytesFreed + delta.bytes,
+                  leftoversSkippedLocked: delta.locked,
+                };
+              });
+            });
+          }
+
           const cleanedIds = new Set(
             result.outcomes.filter((o) => o.status === 'done').map((o) => o.leftoverId)
           );
-          setPendingLeftovers((prev) => prev.filter((l) => !cleanedIds.has(l.id)));
+          if (cleanedIds.size > 0) {
+            setPendingLeftovers((prev) => prev.filter((l) => !cleanedIds.has(l.id)));
+          }
         }
         return result;
       } catch (err) {
@@ -304,13 +421,11 @@ export function useInstalledApps(
     [isElectron]
   );
 
-  /** Clears pending post-uninstall leftover candidates and any prior cleanup report. */
   const dismissLeftovers = useCallback(() => {
     setPendingLeftovers([]);
     setLastLeftoverResult(null);
   }, []);
 
-  /** Resets the last uninstall/leftover results and live progress log buffer. */
   const clearResults = useCallback(() => {
     setLastUninstallResult(null);
     setLastLeftoverResult(null);
@@ -324,19 +439,11 @@ export function useInstalledApps(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoScan]);
 
-  // Enrich discovered apps with matching Section 01 driver IDs for cross-navigation.
-  const apps = useMemo(
-    () => correlateAppsWithDrivers(payload?.apps ?? [], drivers),
-    [payload, drivers]
-  );
-
-  // Resolve the currently inspected app, falling back to the first visible entry.
   const selectedApp = useMemo(
-    () => apps.find((a) => a.id === selectedAppId) ?? apps[0] ?? null,
+    () => (selectedAppId ? apps.find((a) => a.id === selectedAppId) ?? null : null),
     [apps, selectedAppId]
   );
 
-  // Materialize queued IDs into full app records for the batch-uninstall confirm modal.
   const queuedApps = useMemo(
     () => apps.filter((a) => queuedAppIds.includes(a.id)),
     [apps, queuedAppIds]
@@ -363,6 +470,8 @@ export function useInstalledApps(
     lastUninstallResult,
     pendingLeftovers,
     lastLeftoverResult,
+    uninstallHistory,
+    clearUninstallHistory,
     runAppScan,
     executeUninstall,
     executeLeftoverCleanup,

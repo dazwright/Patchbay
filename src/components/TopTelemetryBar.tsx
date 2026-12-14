@@ -32,6 +32,7 @@ interface TopTelemetryBarProps {
   reclaimableLabel?: string;
   installedAppCount?: number;
   bloatwareAppCount?: number;
+  queuedAppNames?: string[];
   isScanning: boolean;
   isCheckingSdio: boolean;
   isExecuting: boolean;
@@ -57,6 +58,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   reclaimableLabel,
   installedAppCount,
   bloatwareAppCount,
+  queuedAppNames = [],
   isScanning,
   isCheckingSdio,
   isExecuting,
@@ -271,17 +273,39 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             {!isExecuting && stagedCount > 0 && <ArrowRight className="w-3.5 h-3.5" />}
           </button>
         </div>
+      ) : activeSection === 'apps' ? (
+        <div className="flex items-center gap-2 text-xs text-slate-400 shrink-0 max-w-[460px]">
+          {queuedAppNames.length > 0 ? (
+            <div
+              title={`Queued to uninstall: ${queuedAppNames.join(', ')}`}
+              aria-label="Apps in uninstall queue"
+              className="px-2.5 py-1 rounded bg-rose-500/15 border border-rose-500/45 text-rose-200 font-medium flex items-center gap-1.5 min-w-0"
+            >
+              <span className="font-mono text-[11px] font-bold text-rose-300 shrink-0">
+                Queue ({queuedAppNames.length}):
+              </span>
+              <span className="truncate">
+                {queuedAppNames.length <= 2
+                  ? queuedAppNames.join(', ')
+                  : `${queuedAppNames.slice(0, 2).join(', ')} +${queuedAppNames.length - 2} more`}
+              </span>
+            </div>
+          ) : (
+            <span className="px-2.5 py-1 rounded bg-[#070D14] border border-sky-500/20 text-slate-400">
+              Uninstall Queue: Empty
+            </span>
+          )}
+          <span className="hidden xl:inline px-2.5 py-1 rounded bg-[#070D14] border border-[#38BDF8]/30 text-[#38BDF8] font-medium shrink-0">
+            Installed Apps
+          </span>
+        </div>
       ) : (
         <div className="flex items-center gap-2 text-xs text-slate-400 shrink-0">
           <span className="hidden md:inline px-2.5 py-1 rounded bg-[#070D14] border border-sky-500/20 text-slate-300">
             {specs.osBuild}
           </span>
           <span className="px-2.5 py-1 rounded bg-[#070D14] border border-[#38BDF8]/30 text-[#38BDF8] font-medium">
-            {activeSection === 'health'
-              ? 'PC Health Check'
-              : activeSection === 'disk'
-              ? 'Disk Cleanup'
-              : 'Installed Apps'}
+            {activeSection === 'health' ? 'PC Health Check' : 'Disk Cleanup'}
           </span>
         </div>
       )}

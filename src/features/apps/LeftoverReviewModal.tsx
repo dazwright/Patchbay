@@ -3,12 +3,13 @@
  *
  * Displays allowlisted leftover folders and dead Start Menu shortcuts
  * discovered after uninstalling one or more apps, showing exact byte sizes,
- * file counts, and selective checkboxes so the user stays in full control
- * before anything is removed.
+ * file counts, per-folder cleanup outcomes, UAC elevation notices, and
+ * selective checkboxes so the user stays in full control before anything is removed.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   FolderX,
   RotateCw,
@@ -20,7 +21,6 @@ import type { AppLeftoverCleanupResult, LeftoverCandidate } from '../../types/ap
 import { formatBytes } from '../../services/diskCleanerService';
 import { getLeftoverKindLabel } from '../../services/appManagerService';
 
-/** Props for {@link LeftoverReviewModal}. */
 interface LeftoverReviewModalProps {
   leftovers: LeftoverCandidate[];
   isCleaning: boolean;
@@ -29,7 +29,6 @@ interface LeftoverReviewModalProps {
   onClose: () => void;
 }
 
-/** Post-uninstall review dialog letting users selectively delete allowlisted leftover folders. */
 export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
   leftovers,
   isCleaning,
@@ -37,15 +36,18 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
   onCleanSelected,
   onClose,
 }) => {
-  // Pre-select all discovered leftovers by default; users can uncheck folders they want to keep.
   const [selectedIds, setSelectedIds] = useState<string[]>(() => leftovers.map((l) => l.id));
 
-  /** Toggles an individual leftover candidate's selection state. */
+  // Keep selectedIds strictly aligned when cleaned leftovers are removed from the list.
+  useEffect(() => {
+    const valid = new Set(leftovers.map((l) => l.id));
+    setSelectedIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [leftovers]);
+
   const toggleId = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  // Total disk space that will be reclaimed by the currently checked leftover items.
   const selectedBytes = leftovers
     .filter((l) => selectedIds.includes(l.id))
     .reduce((sum, l) => sum + l.sizeBytes, 0);
@@ -67,8 +69,9 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
                 Review Leftover Files ({leftovers.length})
               </h2>
               <p className="text-xs text-slate-400">
-                These app-specific folders or shortcuts remained after uninstalling. Shared system
-                and vendor folders are automatically excluded.
+                These app-specific folders or shortcuts remained after uninstalling. Protected
+                folders in Program Files or ProgramData will ask for Windows administrator
+                permission once to remove cleanly.
               </p>
             </div>
           </div>
@@ -133,19 +136,51 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
           )}
 
           {lastResult && (
-            <div className="rounded-lg border border-sky-500/25 bg-[#0B1624] p-3.5 text-xs space-y-1.5">
-              <div className="font-semibold text-[#34D399] flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>
-                  Freed {formatBytes(lastResult.totalBytesFreed)} ({lastResult.totalItemsRemoved}{' '}
-                  files removed)
-                </span>
-              </div>
+            <div className="rounded-lg border border-sky-500/25 bg-[#0B1624] p-3.5 text-xs space-y-2">
+              {lastResult.canceledByUser ? (
+                <div className="font-semibold text-[#FBBF24] flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    Windows administrator permission was canceled, so protected leftover folders
+                    were not removed.
+                  </span>
+                </div>
+              ) : (
+                <div className="font-semibold text-[#34D399] flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    Freed {formatBytes(lastResult.totalBytesFreed)} ({lastResult.totalItemsRemoved}{' '}
+                    files removed)
+                  </span>
+                </div>
+              )}
+
               {lastResult.totalSkippedLocked > 0 && (
                 <p className="text-[#FBBF24]">
                   {lastResult.totalSkippedLocked} file(s) were in use by another program and safely
-                  skipped.
+                  skipped. Restarting your PC will release any remaining file locks.
                 </p>
+              )}
+
+              {lastResult.outcomes.length > 0 && (
+                <div className="pt-2 border-t border-sky-500/15 space-y-1 font-mono text-[11px] text-slate-300">
+                  {lastResult.outcomes.map((o) => (
+                    <div key={o.leftoverId} className="leading-relaxed break-all">
+                      <span
+                        className={
+                          o.status === 'done'
+                            ? 'text-[#34D399]'
+                            : o.status === 'partial'
+                            ? 'text-[#FBBF24]'
+                            : 'text-rose-300'
+                        }
+                      >
+                        [{o.status.toUpperCase()}]
+                      </span>{' '}
+                      <span>{o.message}</span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}
