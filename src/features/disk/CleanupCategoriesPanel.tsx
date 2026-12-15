@@ -13,7 +13,6 @@ import {
   Eye,
   Folder,
   Lock,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -47,25 +46,25 @@ interface CleanupCategoriesPanelProps {
   onOpenConfirmModal: () => void;
 }
 
-/** Visual badge styling and plain-English labels for each cleanup risk tier. */
+/** Visual badge styling and plain-English labels for each cleanup risk tier (color-blind-safe). */
 const RISK_META: Record<
   CleanupRiskTier,
   { label: string; badgeClass: string; icon: React.ReactNode }
 > = {
   safe: {
     label: 'Safe',
-    badgeClass: 'border-[#34D399]/40 bg-[#34D399]/10 text-[#34D399]',
-    icon: <ShieldCheck className="w-3 h-3" />,
+    badgeClass: 'pb-badge-ok',
+    icon: <ShieldCheck className="w-3 h-3 shrink-0" />,
   },
   moderate: {
     label: 'Review first',
-    badgeClass: 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-[#FBBF24]',
-    icon: <Shield className="w-3 h-3" />,
+    badgeClass: 'pb-badge-warning',
+    icon: <AlertTriangle className="w-3 h-3 shrink-0" />,
   },
   elevated: {
     label: 'Windows system',
-    badgeClass: 'border-rose-500/40 bg-rose-500/10 text-rose-400',
-    icon: <ShieldAlert className="w-3 h-3" />,
+    badgeClass: 'pb-badge-critical',
+    icon: <ShieldAlert className="w-3 h-3 shrink-0" />,
   },
 };
 
@@ -157,7 +156,7 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
             type="button"
             disabled={busy || categories.length === 0}
             onClick={onSelectSafeDefaults}
-            className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-[#34D399]/35 bg-[#070D14] hover:border-[#34D399] text-[11px] font-semibold text-[#34D399] disabled:opacity-40 transition-colors cursor-pointer"
+            className="h-7 px-2.5 inline-flex items-center gap-1 rounded pb-btn-secondary text-[11px] cursor-pointer"
           >
             <Sparkles className="w-3 h-3" />
             <span>Select Recommended</span>
@@ -166,7 +165,7 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
             type="button"
             disabled={busy || selectedCategoryIds.length === 0}
             onClick={onClearSelection}
-            className="h-7 px-2.5 rounded border border-sky-500/20 bg-[#070D14] hover:border-slate-400 text-[11px] font-semibold text-slate-300 disabled:opacity-40 transition-colors cursor-pointer"
+            className="h-7 px-2.5 rounded pb-btn-secondary text-[11px] cursor-pointer"
           >
             Clear Selection
           </button>
@@ -230,15 +229,15 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
                       <span className="text-sm font-semibold text-white">{cat.title}</span>
 
                       <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold ${risk.badgeClass}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold ${risk.badgeClass}`}
                       >
                         {risk.icon}
                         <span>{risk.label}</span>
                       </span>
 
                       {cat.requiresElevation && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-500/30 bg-[#070D14] text-[10px] font-semibold text-slate-300">
-                          <Lock className="w-2.5 h-2.5 text-[#38BDF8]" />
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded pb-badge-neutral text-[10px] font-semibold">
+                          <Lock className="w-2.5 h-2.5 text-slate-300" />
                           <span>Admin needed</span>
                         </span>
                       )}
@@ -249,8 +248,8 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
 
                     {cat.warning && (
                       <div className="flex flex-wrap items-center gap-2 mt-1">
-                        <div className="inline-flex items-center gap-1.5 text-[11px] text-[#FBBF24] bg-[#FBBF24]/10 border border-[#FBBF24]/30 rounded px-2 py-1">
-                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <div className="inline-flex items-center gap-1.5 text-[11px] pb-alert-warning rounded px-2.5 py-1">
+                          <AlertTriangle className="w-3 h-3 text-amber-300 shrink-0" />
                           <span>{cat.warning}</span>
                         </div>
                         {isElectron &&
@@ -260,7 +259,7 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
                               type="button"
                               disabled={busy}
                               onClick={onScanWithAdmin}
-                              className="h-6 px-2.5 inline-flex items-center gap-1 rounded border border-[#FBBF24]/45 bg-[#070D14] hover:bg-[#FBBF24]/15 disabled:opacity-40 text-[11px] font-semibold text-[#FBBF24] transition-colors cursor-pointer"
+                              className="h-6 px-2.5 inline-flex items-center gap-1 rounded pb-btn-caution-outline text-[11px] cursor-pointer"
                             >
                               <Lock className="w-2.5 h-2.5" />
                               <span>{isAdminScanning ? 'Checking...' : 'Scan as Admin'}</span>
@@ -353,7 +352,7 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
                                     )}
                                   </div>
                                 </div>
-                                <span className="text-xs font-mono tabular-nums text-[#38BDF8] font-semibold shrink-0">
+                                <span className="text-xs font-mono tabular-nums text-slate-200 font-semibold shrink-0">
                                   {formatBytes(item.sizeBytes)}
                                 </span>
                               </label>
@@ -390,14 +389,14 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
       )}
 
       {/* Preview-First Action Footer */}
-      <div className="rounded-lg border border-sky-500/30 bg-[#070D14]/95 p-4 flex flex-wrap items-center justify-between gap-4">
+      <div className="rounded-lg border border-slate-700/80 bg-[#070D14]/95 p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-0.5">
           <div className="text-xs font-semibold text-white">
             {selectionSummary.selectedCount > 0 ? (
               <>
                 {selectionSummary.selectedCount}{' '}
                 {selectionSummary.selectedCount === 1 ? 'category' : 'categories'} selected ·{' '}
-                <span className="font-mono tabular-nums text-[#38BDF8]">
+                <span className="font-mono tabular-nums text-white">
                   {formatBytes(selectionSummary.totalBytes)}
                 </span>{' '}
                 ({selectionSummary.totalItems.toLocaleString()}{' '}
@@ -419,7 +418,7 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
             type="button"
             disabled={busy || selectionSummary.selectedCount === 0}
             onClick={onRunDryRun}
-            className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/45 bg-[#0B1624] hover:bg-[#38BDF8]/15 disabled:opacity-40 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
+            className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded pb-btn-action text-xs cursor-pointer"
           >
             <Eye className="w-3.5 h-3.5" />
             <span>{isDryRunning ? 'Previewing...' : 'Preview Cleanup'}</span>
@@ -429,7 +428,7 @@ export const CleanupCategoriesPanel: React.FC<CleanupCategoriesPanelProps> = ({
             type="button"
             disabled={busy || selectionSummary.selectedCount === 0}
             onClick={onOpenConfirmModal}
-            className="h-9 px-4 inline-flex items-center gap-1.5 rounded bg-[#38BDF8] hover:bg-sky-300 disabled:bg-slate-800 disabled:text-slate-500 text-[#070D14] text-xs font-semibold transition-colors cursor-pointer"
+            className="h-9 px-4 inline-flex items-center gap-1.5 rounded pb-btn-positive text-xs cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{isCleaning ? 'Cleaning...' : 'Clean Selected...'}</span>

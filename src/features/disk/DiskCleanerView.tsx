@@ -103,7 +103,7 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
         <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-slate-400">
                 <HardDrive className="w-3.5 h-3.5" />
                 <span>Disk Cleanup</span>
               </div>
@@ -124,7 +124,7 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
                   disabled={isScanning || isCleaning || isDryRunning}
                   onClick={() => void runDiskScan({ includeAdminFolders: true })}
                   title="Ask Windows for one-time administrator permission to check locked system folders like Windows Temp"
-                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#FBBF24]/45 bg-[#FBBF24]/10 hover:bg-[#FBBF24]/20 disabled:opacity-50 text-[#FBBF24] text-xs font-semibold transition-colors cursor-pointer"
+                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded pb-btn-caution-outline text-xs cursor-pointer"
                 >
                   {isAdminScanning ? (
                     <RotateCw className="w-3.5 h-3.5 animate-spin" />
@@ -141,7 +141,7 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
                 type="button"
                 disabled={isScanning || isCleaning || isDryRunning}
                 onClick={() => void runDiskScan()}
-                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 disabled:opacity-50 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded pb-btn-action text-xs cursor-pointer"
               >
                 <RotateCw
                   className={`w-3.5 h-3.5 ${isScanning && !isAdminScanning ? 'animate-spin' : ''}`}
@@ -152,7 +152,7 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
               <button
                 type="button"
                 onClick={onJumpToUpdates}
-                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded pb-btn-secondary text-xs cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Back to Drivers</span>
@@ -160,17 +160,17 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-slate-400">
+          <div className="mt-4 pt-3 border-t border-slate-700/60 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-slate-400">
             <span>
               System: <strong className="text-slate-100">{specs.osBuild}</strong>
             </span>
             <span>
               Safety:{' '}
-              <strong className="text-[#34D399]">Approved junk folders only</strong>
+              <strong className="text-teal-300">Approved junk folders only</strong>
             </span>
             <span>
               Mode:{' '}
-              <strong className={isElectron ? 'text-[#34D399]' : 'text-[#FBBF24]'}>
+              <strong className={isElectron ? 'text-teal-300' : 'text-amber-300'}>
                 {isElectron ? 'Safe preview-first cleaner' : 'Web preview'}
               </strong>
             </span>
@@ -185,7 +185,7 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
               </span>
             )}
             {payload?.adminScanUsed && (
-              <span className="inline-flex items-center gap-1 text-[#34D399] font-semibold">
+              <span className="inline-flex items-center gap-1 text-teal-300 font-semibold">
                 <ShieldCheck className="w-3.5 h-3.5" />
                 <span>Locked system folders inspected</span>
               </span>
@@ -197,13 +197,13 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
         {warnings.length > 0 && (
           <section
             role="status"
-            className="rounded-lg border border-[#FBBF24]/35 bg-[#FBBF24]/8 px-4 py-3 space-y-1.5"
+            className="rounded-lg pb-alert-warning px-4 py-3 space-y-1.5"
           >
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#FBBF24]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>Scan Notes</span>
             </div>
-            <ul className="list-disc pl-5 text-xs text-slate-300 space-y-1">
+            <ul className="list-disc pl-5 text-xs text-slate-200 space-y-1">
               {warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}
@@ -215,9 +215,9 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
         {scanError && (
           <section
             role="alert"
-            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center gap-2.5 text-xs text-rose-200"
+            className="rounded-lg pb-alert-critical px-4 py-3 flex items-center gap-2.5 text-xs"
           >
-            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+            <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
             <span>{scanError}</span>
           </section>
         )}
@@ -260,7 +260,7 @@ export const DiskCleanerView: React.FC<DiskCleanerViewProps> = ({
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Cleanup Categories</span>
-              <span className="px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border border-sky-500/25 bg-[#070D14] text-slate-300">
+              <span className="px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums pb-badge-neutral">
                 {categories.length}
               </span>
             </button>

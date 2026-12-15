@@ -49,16 +49,16 @@ type PipelineStepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed';
 /** Shared status indicator badge for each phase in the Live Update Progress drawer. */
 const PipelineStepBadge: React.FC<{ status: PipelineStepStatus }> = ({ status }) => {
   if (status === 'running') {
-    return <Loader2 className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />;
+    return <Loader2 className="w-4 h-4 text-slate-300 animate-spin shrink-0" />;
   }
   if (status === 'done') {
-    return <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />;
+    return <CheckCircle2 className="w-4 h-4 text-teal-300 shrink-0" />;
   }
   if (status === 'skipped') {
-    return <span className="text-[11px] font-medium text-[#FBBF24] shrink-0">Skipped</span>;
+    return <span className="text-[11px] font-semibold text-amber-300 shrink-0">Skipped</span>;
   }
   if (status === 'failed') {
-    return <span className="text-[11px] font-medium text-[#F43F5E] shrink-0">Failed</span>;
+    return <span className="text-[11px] font-semibold text-red-400 shrink-0">Failed</span>;
   }
   return <span className="text-[11px] text-slate-500 shrink-0">Waiting</span>;
 };
@@ -261,7 +261,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
         {/* Progress Header */}
         <div className="px-5 py-4 bg-[#0A131F] border-b border-sky-500/25 flex items-center justify-between gap-3 shrink-0">
           <div>
-            <div className="text-[11px] font-semibold text-[#38BDF8]">
+            <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
               Update Progress
             </div>
             <h2 className="text-sm font-bold text-white mt-0.5">
@@ -278,7 +278,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
           {pipeline.completed && (
             <button
               onClick={onClosePipeline}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-sky-500/30 bg-[#070D14] hover:border-[#38BDF8] text-xs font-medium text-[#38BDF8] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded pb-btn-secondary text-xs cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back to Driver</span>
@@ -289,18 +289,18 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
         {/* Pipeline Phases */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {pipeline.error && (
-            <div className="p-3.5 rounded-lg bg-[#F43F5E]/10 border border-[#F43F5E]/50 space-y-1">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#F43F5E]">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
+            <div role="alert" className="p-3.5 rounded-lg pb-alert-critical space-y-1">
+              <div className="flex items-center gap-2 text-xs font-bold text-red-300">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>{pipeline.isPreviewBlocked ? 'Web Preview Mode' : 'Update Could Not Finish'}</span>
               </div>
-              <p className="text-xs text-rose-100/90 leading-relaxed">{pipeline.error}</p>
+              <p className="text-xs text-red-100/90 leading-relaxed">{pipeline.error}</p>
             </div>
           )}
 
           {pipeline.rebootRequired && (
-            <div className="p-3.5 rounded-lg bg-[#FBBF24]/10 border border-[#FBBF24]/50 space-y-1">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#FBBF24]">
+            <div role="status" className="p-3.5 rounded-lg pb-alert-warning space-y-1">
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-200">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>Restart Your PC</span>
               </div>
@@ -374,7 +374,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                     <div className="min-w-0">
                       <div className="text-slate-200 font-medium truncate">{n.name}</div>
                       {n.errorMessage ? (
-                        <div className="text-[11px] text-rose-300/90 truncate">{n.errorMessage}</div>
+                        <div className="text-[11px] text-red-300 truncate">{n.errorMessage}</div>
                       ) : expertMode ? (
                         <div className="font-mono text-[10px] text-slate-400 truncate">
                           {n.sha256
@@ -388,36 +388,37 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                       {(n.status === 'done' || n.status === 'reboot_required') && (
                         <>
                           {n.status === 'reboot_required' && (
-                            <span className="text-[11px] font-medium text-[#FBBF24]">
+                            <span className="text-[11px] font-medium text-amber-300">
                               Restart needed
                             </span>
                           )}
                           <CheckCircle2
                             className={`w-4 h-4 ${
-                              n.status === 'reboot_required' ? 'text-[#FBBF24]' : 'text-[#34D399]'
+                              n.status === 'reboot_required' ? 'text-amber-300' : 'text-teal-300'
                             }`}
                           />
                         </>
                       )}
                       {n.status === 'failed' && (
-                        <span className="text-[11px] font-semibold text-[#F43F5E]">
-                          Failed
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-400">
+                          <ShieldAlert className="w-3.5 h-3.5" />
+                          <span>Failed</span>
                         </span>
                       )}
                       {n.status === 'downloading' && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-[#38BDF8]">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-300">
                           <Loader2 className="w-3 h-3 animate-spin" />
                           <span>Downloading</span>
                         </span>
                       )}
                       {n.status === 'verifying' && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-[#34D399]">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-teal-300">
                           <Loader2 className="w-3 h-3 animate-spin" />
                           <span>Verifying</span>
                         </span>
                       )}
                       {n.status === 'installing' && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-[#38BDF8]">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-300">
                           <Loader2 className="w-3 h-3 animate-spin" />
                           <span>Installing</span>
                         </span>
@@ -435,16 +436,16 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
           {/* Activity Log */}
           <details
             open={Boolean(pipeline.error || expertMode)}
-            className="p-3 rounded bg-[#070D14] border border-sky-500/20 space-y-1.5"
+            className="p-3 rounded bg-[#070D14] border border-slate-700/70 space-y-1.5"
           >
             <summary className="flex items-center gap-1.5 text-xs font-medium text-slate-300 cursor-pointer select-none">
-              <Terminal className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <Terminal className="w-3.5 h-3.5 text-slate-400" />
               <span>Activity Log ({pipeline.logs.length})</span>
             </summary>
             <div className="pt-1.5 font-mono text-[11px] leading-relaxed text-slate-300 space-y-1 max-h-44 overflow-y-auto">
               {pipeline.logs.map((line, i) => (
                 <div key={i} className="break-words">
-                  <span className="text-sky-500/60 mr-1.5">&gt;</span>
+                  <span className="text-slate-500 mr-1.5">&gt;</span>
                   {line}
                 </div>
               ))}
@@ -464,7 +465,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
           {pipeline.completed && (
             <button
               onClick={onClosePipeline}
-              className="px-4 py-1.5 rounded text-xs font-semibold bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] transition-colors cursor-pointer"
+              className="px-4 py-1.5 rounded text-xs pb-btn-positive cursor-pointer"
             >
               Done
             </button>
@@ -509,25 +510,32 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
       {/* Inspector Header */}
       <div className="px-5 py-4 bg-[#0A131F] border-b border-sky-500/25 shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-[#38BDF8]">
+          <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
             {expertMode ? `${categoryLabel} · ${node.busLane}` : `${categoryLabel} Driver`}
           </span>
           <span
-            className="text-xs font-semibold"
-            style={{
-              color:
-                node.severity === 'critical'
-                  ? '#F43F5E'
-                  : isOutdated
-                  ? '#FBBF24'
-                  : '#34D399',
-            }}
+            className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded ${
+              node.severity === 'critical'
+                ? 'pb-badge-critical'
+                : isOutdated
+                ? 'pb-badge-warning'
+                : 'pb-badge-ok'
+            }`}
           >
-            {node.severity === 'critical'
-              ? 'Security Update'
-              : isOutdated
-              ? 'Update Available'
-              : 'Up to Date'}
+            {node.severity === 'critical' ? (
+              <ShieldAlert className="w-3 h-3 shrink-0" />
+            ) : isOutdated ? (
+              <AlertTriangle className="w-3 h-3 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-3 h-3 shrink-0" />
+            )}
+            <span>
+              {node.severity === 'critical'
+                ? 'Security Update'
+                : isOutdated
+                ? 'Update Available'
+                : 'Up to Date'}
+            </span>
           </span>
         </div>
 
@@ -553,7 +561,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
               className="text-slate-400 hover:text-[#38BDF8] transition-colors shrink-0 cursor-pointer"
               title="Copy Hardware ID"
             >
-              {copiedHwId ? <Check className="w-3.5 h-3.5 text-[#34D399]" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedHwId ? <Check className="w-3.5 h-3.5 text-teal-300" /> : <Copy className="w-3.5 h-3.5" />}
             </button>
           </div>
         )}
@@ -563,12 +571,12 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
       <div className="flex-1 overflow-y-auto p-5 space-y-4">
         {/* High-Visibility Security Advisory Alert Box */}
         {hasCve && (
-          <div className="p-3.5 rounded-lg bg-[#F43F5E]/10 border border-[#F43F5E]/50 space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#F43F5E]">
+          <div role="alert" className="p-3.5 rounded-lg pb-alert-critical space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-red-300">
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>Important Security Update</span>
             </div>
-            <p className="text-xs text-rose-100/90 leading-relaxed">
+            <p className="text-xs text-red-100/90 leading-relaxed">
               This update fixes known security issues
               {expertMode && (
                 <>
@@ -584,9 +592,9 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
           </div>
         )}
 
-        {/* Side-by-side Version Comparison Boxes */}
+        {/* Side-by-side Version Comparison Boxes (non-button readouts) */}
         <div className="grid grid-cols-2 gap-3">
-          <div className="p-3 rounded-lg bg-[#070D14] border border-sky-500/20 space-y-1">
+          <div className="p-3 rounded-lg bg-[#070D14] border border-slate-700/70 space-y-1">
             <div className="text-[11px] font-medium text-slate-400">
               Installed Version
             </div>
@@ -600,7 +608,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
 
           <div
             className={`p-3 rounded-lg bg-[#070D14] border space-y-1 ${
-              isOutdated ? 'border-[#38BDF8]/50' : 'border-[#34D399]/40'
+              isOutdated ? 'border-slate-600/80' : 'border-teal-500/35'
             }`}
           >
             <div className="text-[11px] font-medium text-slate-400">
@@ -608,7 +616,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
             </div>
             <div
               className={`font-mono text-sm font-bold truncate tabular-nums ${
-                isOutdated ? 'text-[#38BDF8]' : 'text-[#34D399]'
+                isOutdated ? 'text-white' : 'text-teal-300'
               }`}
               title={node.latestVersion}
             >
@@ -622,7 +630,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
 
         {/* File Safety Summary (expanded specs in Advanced mode) */}
         {expertMode ? (
-          <div className="grid grid-cols-2 gap-3 font-mono text-[11px] bg-[#0A131F] border border-sky-500/20 rounded-lg p-3">
+          <div className="grid grid-cols-2 gap-3 font-mono text-[11px] bg-[#0A131F] border border-slate-700/70 rounded-lg p-3">
             <div className="min-w-0">
               <div className="font-sans text-[11px] text-slate-400">Driver file</div>
               <div className="text-slate-200 font-medium truncate">{node.infFile}</div>
@@ -633,10 +641,10 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                 <span
                   className={
                     hashIntegrity.state === 'verified'
-                      ? 'text-[#34D399]'
+                      ? 'text-teal-300 font-semibold'
                       : hashIntegrity.state === 'mismatch'
-                      ? 'text-[#F43F5E]'
-                      : 'text-[#FBBF24]'
+                      ? 'text-red-400 font-semibold'
+                      : 'text-amber-300 font-semibold'
                   }
                 >
                   {hashIntegrity.state === 'verified'
@@ -649,10 +657,10 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
               <div
                 className={`font-medium truncate tabular-nums ${
                   hashIntegrity.state === 'mismatch'
-                    ? 'text-[#F43F5E]'
+                    ? 'text-red-300'
                     : hashIntegrity.state === 'unavailable'
-                    ? 'text-[#FBBF24]'
-                    : 'text-[#34D399]'
+                    ? 'text-amber-200'
+                    : 'text-teal-300'
                 }`}
                 title={hashIntegrity.actualDigest || 'Checked on download'}
               >
@@ -661,9 +669,9 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
             </div>
           </div>
         ) : !requiresRiskAck ? (
-          <div className="flex items-center justify-between gap-3 bg-[#0A131F] border border-sky-500/20 rounded-lg px-3.5 py-2.5 text-xs">
+          <div className="flex items-center justify-between gap-3 bg-[#0A131F] border border-slate-700/70 rounded-lg px-3.5 py-2.5 text-xs">
             <span className="text-slate-400">File safety check</span>
-            <span className="font-semibold inline-flex items-center gap-1.5 text-[#34D399]">
+            <span className="font-semibold inline-flex items-center gap-1.5 text-teal-300">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Verified safe</span>
             </span>
@@ -674,15 +682,13 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
         {requiresRiskAck && (
           <div
             role="alert"
-            className={`p-3.5 rounded-lg border space-y-2.5 ${
-              hashIntegrity.state === 'mismatch'
-                ? 'bg-[#F43F5E]/10 border-[#F43F5E]/50'
-                : 'bg-[#FBBF24]/10 border-[#FBBF24]/50'
+            className={`p-3.5 rounded-lg space-y-2.5 ${
+              hashIntegrity.state === 'mismatch' ? 'pb-alert-critical' : 'pb-alert-warning'
             }`}
           >
             <div
               className={`flex items-center justify-between gap-2 text-xs font-bold ${
-                hashIntegrity.state === 'mismatch' ? 'text-[#F43F5E]' : 'text-[#FBBF24]'
+                hashIntegrity.state === 'mismatch' ? 'text-red-300' : 'text-amber-200'
               }`}
             >
               <span className="inline-flex items-center gap-2 min-w-0">
@@ -716,7 +722,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   <span className="text-slate-400 shrink-0">Observed:</span>
                   <span
                     className={`break-all text-right ${
-                      hashIntegrity.state === 'mismatch' ? 'text-[#F43F5E]' : 'text-[#FBBF24]'
+                      hashIntegrity.state === 'mismatch' ? 'text-red-300' : 'text-amber-200'
                     }`}
                   >
                     {hashIntegrity.actualDigest || 'Not published before download'}
@@ -731,7 +737,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   type="checkbox"
                   checked={riskAcknowledged}
                   onChange={(e) => setRiskAcknowledged(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#070D14] accent-[#FBBF24] cursor-pointer shrink-0"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#070D14] accent-amber-400 cursor-pointer shrink-0"
                 />
                 <span className="text-xs text-slate-200 leading-snug">
                   {hashIntegrity.state === 'mismatch'
@@ -747,15 +753,15 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
         {hasBusRelations && (
           <div className="space-y-2">
             <div className="text-xs font-semibold text-slate-400 flex items-center gap-1.5">
-              <Link2 className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <Link2 className="w-3.5 h-3.5 text-slate-400" />
               <span>Related Hardware</span>
             </div>
-            <div className="bg-[#070D14] border border-sky-500/20 rounded-lg p-3 space-y-1.5 text-xs">
+            <div className="bg-[#070D14] border border-slate-700/70 rounded-lg p-3 space-y-1.5 text-xs">
               {parentDriver && (
                 <button
                   type="button"
                   onClick={() => onSelectDriver(parentDriver.id)}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#0A131F] hover:border-[#38BDF8]/60 border border-sky-500/15 text-left transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded pb-btn-secondary text-left cursor-pointer"
                 >
                   <span className="text-slate-400 shrink-0">Connected to:</span>
                   <span className="text-slate-200 truncate">{parentDriver.name}</span>
@@ -766,9 +772,9 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   key={child.id}
                   type="button"
                   onClick={() => onSelectDriver(child.id)}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#0A131F] hover:border-[#38BDF8]/60 border border-sky-500/15 text-left transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded pb-btn-secondary text-left cursor-pointer"
                 >
-                  <span className="text-[#38BDF8] shrink-0">Controls:</span>
+                  <span className="text-slate-400 shrink-0">Controls:</span>
                   <span className="text-slate-200 truncate">{child.name}</span>
                 </button>
               ))}
@@ -777,9 +783,9 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   key={`${peer.driver.id}-${peer.label}`}
                   type="button"
                   onClick={() => onSelectDriver(peer.driver.id)}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#0A131F] hover:border-[#34D399]/60 border border-emerald-500/20 text-left transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded pb-btn-secondary text-left cursor-pointer"
                 >
-                  <span className="text-[#34D399] shrink-0">{peer.label}:</span>
+                  <span className="text-teal-300 shrink-0">{peer.label}:</span>
                   <span className="text-slate-200 truncate">{peer.driver.name}</span>
                 </button>
               ))}
@@ -792,10 +798,10 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
           <div className="text-xs font-semibold text-slate-400">
             {isOutdated ? "What's New in This Update" : 'About This Driver'}
           </div>
-          <ul className="space-y-2 bg-[#070D14] border border-sky-500/20 rounded-lg p-3.5">
+          <ul className="space-y-2 bg-[#070D14] border border-slate-700/70 rounded-lg p-3.5">
             {node.releaseNotes.map((note, idx) => (
               <li key={idx} className="flex items-start gap-2 text-xs text-slate-300 leading-relaxed">
-                <span className="text-[#38BDF8] font-bold shrink-0">&bull;</span>
+                <span className="text-slate-500 font-bold shrink-0">&bull;</span>
                 <span>{note}</span>
               </li>
             ))}
@@ -806,8 +812,8 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
         {expertMode && (
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-[#38BDF8] flex items-center gap-1.5">
-                <SlidersHorizontal className="w-3.5 h-3.5" />
+              <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
                 <span>Advanced Details</span>
               </div>
               {isElectron && sdioStatus?.installed && (
@@ -822,7 +828,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                       setSdioLaunchError("Couldn't open the SDIO app.");
                     }
                   }}
-                  className="text-xs font-medium text-[#34D399] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  className="px-2 py-1 rounded pb-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer"
                 >
                   <span>Open SDIO App</span>
                   <ExternalLink className="w-3 h-3" />
@@ -831,27 +837,30 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
             </div>
 
             {sdioLaunchError && (
-              <div className="p-2.5 rounded bg-rose-950/35 border border-rose-500/35 text-xs text-rose-300">
+              <div role="alert" className="p-2.5 rounded pb-alert-critical text-xs text-red-200">
                 {sdioLaunchError}
               </div>
             )}
 
-            <div className="bg-[#070D14] border border-sky-500/25 rounded-lg p-3.5 space-y-3 text-xs">
+            <div className="bg-[#070D14] border border-slate-700/70 rounded-lg p-3.5 space-y-3 text-xs">
               {/* Driver Library Setup Prompt if Indexes Aren't Synced Yet */}
               {isElectron && (!sdioStatus?.installed || (sdioStatus.indexCount || 0) === 0) && (
-                <div className="p-2.5 rounded bg-[#0A131F] border border-amber-500/35 space-y-2">
-                  <div className="text-xs text-[#FBBF24] font-semibold">
-                    {sdioStatus?.installed
-                      ? 'Extra Driver Library ready — refresh catalogs to check for more updates'
-                      : 'Extra Driver Library not set up yet'}
+                <div className="p-3 rounded pb-alert-warning space-y-2">
+                  <div className="text-xs text-amber-200 font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {sdioStatus?.installed
+                        ? 'Extra Driver Library ready — refresh catalogs to check for more updates'
+                        : 'Extra Driver Library not set up yet'}
+                    </span>
                   </div>
-                  <p className="text-xs text-slate-300 leading-relaxed">
+                  <p className="text-xs text-slate-200 leading-relaxed">
                     Download the Extra Driver Library (SDIO) to find newer graphics, audio, and motherboard updates that Windows Update sometimes misses.
                   </p>
                   <button
                     type="button"
                     onClick={onOpenSdioModal}
-                    className="px-3 py-1.5 rounded bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded pb-btn-action text-xs inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <PackageCheck className="w-3.5 h-3.5" />
                     <span>{sdioStatus?.installed ? 'Refresh Driver Library' : 'Set Up Driver Library'}</span>
@@ -860,7 +869,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
               )}
 
               {!isElectron && (
-                <div className="p-2 rounded bg-[#0A131F] border border-sky-500/20 text-[11px] text-slate-400">
+                <div className="p-2 rounded bg-[#0A131F] border border-slate-700/60 text-[11px] text-slate-400">
                   The Extra Driver Library runs inside the PatchBay Windows desktop app.
                 </div>
               )}
@@ -911,7 +920,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                       : [node.hardwareId]
                     ).map((hid, idx) => (
                       <div key={`hid-${idx}`} className="truncate select-all" title={hid}>
-                        <span className="text-[#38BDF8] mr-1">HW:</span>
+                        <span className="text-slate-400 mr-1">HW:</span>
                         {hid}
                       </div>
                     ))}
@@ -942,9 +951,9 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                           <span
                             className={`font-sans text-[11px] shrink-0 font-semibold ${
                               c.verCmp > 0
-                                ? 'text-[#FBBF24]'
+                                ? 'text-amber-300'
                                 : c.verCmp === 0
-                                ? 'text-[#34D399]'
+                                ? 'text-teal-300'
                                 : 'text-slate-400'
                             }`}
                           >
@@ -953,7 +962,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                         </div>
                         <div className="flex items-center justify-between gap-2 text-slate-300">
                           <span>v{c.version} · {c.date}</span>
-                          <span className="font-sans text-[#38BDF8]">
+                          <span className="font-sans text-slate-400">
                             {c.packCached ? 'Downloaded' : 'Online'}
                           </span>
                         </div>
@@ -991,10 +1000,10 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   window.electronAPI.openExternal(node.downloadUrl);
                 }
               }}
-              className="px-3 py-2 rounded bg-[#0A131F] hover:bg-sky-500/10 border border-sky-500/25 hover:border-[#38BDF8] text-slate-200 font-medium flex items-center justify-between gap-2 transition-colors"
+              className="px-3 py-2 rounded pb-btn-secondary flex items-center justify-between gap-2"
             >
               <span className="truncate">Manufacturer Website</span>
-              <ExternalLink className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+              <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             </a>
             <a
               href={node.microsoftCatalogUrl}
@@ -1006,10 +1015,10 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                   window.electronAPI.openExternal(node.microsoftCatalogUrl);
                 }
               }}
-              className="px-3 py-2 rounded bg-[#0A131F] hover:bg-sky-500/10 border border-sky-500/25 hover:border-[#38BDF8] text-slate-200 font-medium flex items-center justify-between gap-2 transition-colors"
+              className="px-3 py-2 rounded pb-btn-secondary flex items-center justify-between gap-2"
             >
               <span className="truncate">Microsoft Catalog</span>
-              <ExternalLink className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+              <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             </a>
           </div>
         </div>
@@ -1022,17 +1031,17 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
             Download size: <strong className="font-mono text-slate-200">{node.fileSize}</strong>
           </span>
           {hashIntegrity.state === 'verified' ? (
-            <span className="inline-flex items-center gap-1 text-[#34D399] font-semibold">
+            <span className="inline-flex items-center gap-1 text-teal-300 font-semibold">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Verified &amp; Signed</span>
             </span>
           ) : hashIntegrity.state === 'mismatch' ? (
-            <span className="inline-flex items-center gap-1 text-[#F43F5E] font-semibold">
+            <span className="inline-flex items-center gap-1 text-red-400 font-semibold">
               <ShieldAlert className="w-3.5 h-3.5" />
               <span>Safety Check Failed</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 text-[#FBBF24] font-semibold">
+            <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
               <AlertTriangle className="w-3.5 h-3.5" />
               <span>Verified on Download</span>
             </span>
@@ -1043,15 +1052,20 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
           <button
             onClick={handlePatchClick}
             disabled={!isOutdated}
-            className={`flex-1 h-9 px-3 rounded text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed ${
+            className={`flex-1 h-9 px-3 rounded text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
               isPatchBlockedByHash
                 ? hashIntegrity.state === 'mismatch'
-                  ? 'bg-[#F43F5E]/20 hover:bg-[#F43F5E]/30 border border-[#F43F5E]/60 text-[#F43F5E]'
-                  : 'bg-[#FBBF24]/20 hover:bg-[#FBBF24]/30 border border-[#FBBF24]/60 text-[#FBBF24]'
-                : 'bg-[#38BDF8] hover:bg-sky-300 text-[#070D14]'
+                  ? 'pb-btn-danger-outline'
+                  : 'pb-btn-caution-outline'
+                : 'pb-btn-positive'
             }`}
           >
-            {isPatchBlockedByHash && <ShieldAlert className="w-3.5 h-3.5 shrink-0" />}
+            {isPatchBlockedByHash &&
+              (hashIntegrity.state === 'mismatch' ? (
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              ))}
             <span>
               {!isOutdated
                 ? 'Driver Up to Date'
@@ -1067,18 +1081,18 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
             <button
               onClick={onInstallLocalInf}
               title="Install a driver setup file (.inf) you already downloaded"
-              className="h-9 px-3 rounded text-xs font-medium border border-sky-500/25 bg-[#070D14] hover:border-[#38BDF8] text-slate-300 hover:text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="h-9 px-3 rounded text-xs pb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <HardDriveDownload className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <HardDriveDownload className="w-3.5 h-3.5 text-slate-300" />
               <span>Install File</span>
             </button>
           )}
 
           <button
             onClick={onOpenRollbackModal}
-            className="h-9 px-3 rounded text-xs font-medium border border-sky-500/25 bg-[#070D14] hover:border-[#38BDF8] text-slate-300 hover:text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            className="h-9 px-3 rounded text-xs pb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+            <RotateCcw className="w-3.5 h-3.5 text-slate-300" />
             <span>Undo / Restore</span>
           </button>
         </div>
@@ -1096,14 +1110,14 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
             <div className="px-5 py-4 bg-[#0A131F] border-b border-sky-500/20 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 {hashIntegrity.state === 'mismatch' ? (
-                  <ShieldAlert className="w-5 h-5 text-[#F43F5E] shrink-0" />
+                  <ShieldAlert className="w-5 h-5 text-red-400 shrink-0" />
                 ) : (
-                  <AlertTriangle className="w-5 h-5 text-[#FBBF24] shrink-0" />
+                  <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0" />
                 )}
                 <div className="min-w-0">
                   <div
                     className={`text-xs font-semibold ${
-                      hashIntegrity.state === 'mismatch' ? 'text-[#F43F5E]' : 'text-[#FBBF24]'
+                      hashIntegrity.state === 'mismatch' ? 'text-red-300' : 'text-amber-200'
                     }`}
                   >
                     {hashIntegrity.state === 'mismatch'
@@ -1135,12 +1149,12 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                 {hashIntegrity.summary}
               </p>
 
-              <div className="p-3 rounded-lg bg-[#070D14] border border-sky-500/20 text-xs space-y-1.5">
+              <div className="p-3 rounded-lg bg-[#070D14] border border-slate-700/70 text-xs space-y-1.5">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-slate-400">Driver</span>
                   <span className="text-white font-semibold truncate">{node.name}</span>
                 </div>
-                <details className="pt-1 border-t border-sky-500/15">
+                <details className="pt-1 border-t border-slate-700/60">
                   <summary className="text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer select-none">
                     Show technical fingerprint (SHA-256)
                   </summary>
@@ -1161,7 +1175,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                       <div className="text-slate-400">Observed SHA-256</div>
                       <div
                         className={`break-all ${
-                          hashIntegrity.state === 'mismatch' ? 'text-[#F43F5E]' : 'text-[#FBBF24]'
+                          hashIntegrity.state === 'mismatch' ? 'text-red-300' : 'text-amber-200'
                         }`}
                       >
                         {hashIntegrity.actualDigest || 'Not published before download'}
@@ -1172,17 +1186,15 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
               </div>
 
               <label
-                className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer select-none ${
-                  hashIntegrity.state === 'mismatch'
-                    ? 'bg-[#F43F5E]/10 border-[#F43F5E]/40'
-                    : 'bg-[#FBBF24]/10 border-[#FBBF24]/40'
+                className={`flex items-start gap-2.5 p-3 rounded-lg cursor-pointer select-none ${
+                  hashIntegrity.state === 'mismatch' ? 'pb-alert-critical' : 'pb-alert-warning'
                 }`}
               >
                 <input
                   type="checkbox"
                   checked={modalCheckboxChecked}
                   onChange={(e) => setModalCheckboxChecked(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#070D14] accent-[#FBBF24] cursor-pointer shrink-0"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#070D14] accent-amber-400 cursor-pointer shrink-0"
                 />
                 <span className="text-xs text-slate-100 leading-relaxed">
                   {hashIntegrity.state === 'mismatch'
@@ -1196,7 +1208,7 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setShowRiskModal(false)}
-                className="h-9 px-4 rounded text-xs font-medium border border-sky-500/25 bg-[#070D14] hover:border-[#38BDF8] text-slate-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                className="h-9 px-4 rounded text-xs pb-btn-secondary cursor-pointer whitespace-nowrap"
               >
                 Cancel
               </button>
@@ -1204,15 +1216,20 @@ export const NodeInspectorDrawer: React.FC<NodeInspectorDrawerProps> = ({
                 type="button"
                 disabled={!modalCheckboxChecked}
                 onClick={handleConfirmRiskModal}
-                className={`h-9 px-4 rounded text-xs font-semibold transition-colors whitespace-nowrap disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer ${
-                  hashIntegrity.state === 'mismatch'
-                    ? 'bg-[#F43F5E] hover:bg-rose-400 text-white'
-                    : 'bg-[#FBBF24] hover:bg-amber-300 text-[#070D14]'
+                className={`h-9 px-4 rounded text-xs whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
+                  hashIntegrity.state === 'mismatch' ? 'pb-btn-danger' : 'pb-btn-caution'
                 }`}
               >
-                {hashIntegrity.state === 'mismatch'
-                  ? 'Install Anyway (Not Recommended)'
-                  : 'Continue & Update'}
+                {hashIntegrity.state === 'mismatch' ? (
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {hashIntegrity.state === 'mismatch'
+                    ? 'Install Anyway (Not Recommended)'
+                    : 'Continue & Update'}
+                </span>
               </button>
             </div>
           </div>

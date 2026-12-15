@@ -54,7 +54,7 @@ export interface SafetyTierMeta {
   needsLoudWarning: boolean;
 }
 
-/** Returns plain-English badge & warning styling for an app's safety verdict. */
+/** Returns plain-English badge & warning styling for an app's safety verdict (color-blind-safe). */
 export function getSafetyTierMeta(tier: AppSafetyTier): SafetyTierMeta {
   switch (tier) {
     case 'bloatware_oem':
@@ -62,8 +62,8 @@ export function getSafetyTierMeta(tier: AppSafetyTier): SafetyTierMeta {
         label: 'OEM / Bloatware — Safe to Remove',
         shortLabel: 'Bloatware / OEM',
         tone: 'amber',
-        badgeClass: 'bg-[#FBBF24]/15 text-[#FBBF24] border-[#FBBF24]/40',
-        bannerClass: 'border-[#FBBF24]/35 bg-[#FBBF24]/10 text-amber-100',
+        badgeClass: 'pb-badge-warning',
+        bannerClass: 'pb-alert-warning',
         needsLoudWarning: false,
       };
     case 'safe_to_remove':
@@ -71,17 +71,17 @@ export function getSafetyTierMeta(tier: AppSafetyTier): SafetyTierMeta {
         label: 'Safe to Remove',
         shortLabel: 'Safe to Remove',
         tone: 'emerald',
-        badgeClass: 'bg-[#34D399]/15 text-[#34D399] border-[#34D399]/40',
-        bannerClass: 'border-[#34D399]/30 bg-[#34D399]/10 text-emerald-100',
+        badgeClass: 'pb-badge-ok',
+        bannerClass: 'pb-alert-ok',
         needsLoudWarning: false,
       };
     case 'driver_suite':
       return {
         label: 'Hardware / Driver Suite',
         shortLabel: 'Driver Suite',
-        tone: 'sky',
-        badgeClass: 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/40',
-        bannerClass: 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-sky-100',
+        tone: 'amber',
+        badgeClass: 'pb-badge-warning',
+        bannerClass: 'pb-alert-warning',
         needsLoudWarning: true,
       };
     case 'shared_runtime':
@@ -89,8 +89,8 @@ export function getSafetyTierMeta(tier: AppSafetyTier): SafetyTierMeta {
         label: 'Shared Runtime — Keep Unless Sure',
         shortLabel: 'Shared Runtime',
         tone: 'amber',
-        badgeClass: 'bg-orange-500/15 text-orange-300 border-orange-400/45',
-        bannerClass: 'border-orange-400/45 bg-orange-500/10 text-orange-100',
+        badgeClass: 'pb-badge-warning',
+        bannerClass: 'pb-alert-warning',
         needsLoudWarning: true,
       };
     case 'system_critical':
@@ -98,8 +98,8 @@ export function getSafetyTierMeta(tier: AppSafetyTier): SafetyTierMeta {
         label: 'Protected Windows System App',
         shortLabel: 'System Protected',
         tone: 'rose',
-        badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/45',
-        bannerClass: 'border-rose-500/45 bg-rose-500/15 text-rose-100',
+        badgeClass: 'pb-badge-critical',
+        bannerClass: 'pb-alert-critical',
         needsLoudWarning: true,
       };
     case 'unknown':
@@ -108,36 +108,36 @@ export function getSafetyTierMeta(tier: AppSafetyTier): SafetyTierMeta {
         label: 'Unrecognized — Review Before Removing',
         shortLabel: 'Unknown',
         tone: 'slate',
-        badgeClass: 'bg-slate-700/40 text-slate-300 border-slate-600/60',
-        bannerClass: 'border-slate-600/50 bg-slate-800/40 text-slate-200',
+        badgeClass: 'pb-badge-neutral',
+        bannerClass: 'pb-alert-info',
         needsLoudWarning: false,
       };
   }
 }
 
-/** Returns short CAD pill text and styling for an app's discovery source. */
+/** Returns neutral non-button metadata tag text and styling for an app's discovery source. */
 export function getSourceBadgeMeta(source: AppSource): { label: string; className: string } {
   switch (source) {
     case 'winget_matched':
       return {
         label: 'WINGET',
-        className: 'bg-[#38BDF8]/10 text-[#38BDF8] border-[#38BDF8]/35',
+        className: 'pb-badge-neutral',
       };
     case 'store_appx':
       return {
         label: 'STORE',
-        className: 'bg-indigo-500/15 text-indigo-300 border-indigo-400/35',
+        className: 'pb-badge-neutral',
       };
     case 'msi':
       return {
         label: 'MSI',
-        className: 'bg-teal-500/15 text-teal-300 border-teal-400/35',
+        className: 'pb-badge-neutral',
       };
     case 'win32':
     default:
       return {
         label: 'WIN32',
-        className: 'bg-slate-700/40 text-slate-300 border-slate-600/50',
+        className: 'pb-badge-neutral',
       };
   }
 }

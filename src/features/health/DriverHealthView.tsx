@@ -141,7 +141,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
         <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-slate-400">
                 <Activity className="w-3.5 h-3.5" />
                 <span>PC Health</span>
               </div>
@@ -186,7 +186,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
                 type="button"
                 disabled={isScanning}
                 onClick={() => void runHealthScan()}
-                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 disabled:opacity-50 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded pb-btn-action text-xs cursor-pointer"
               >
                 <RotateCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
                 <span>{isScanning ? 'Scanning...' : 'Scan Again'}</span>
@@ -196,7 +196,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
                 <button
                   type="button"
                   onClick={handleOpenDeviceManager}
-                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#34D399]/40 bg-[#0B1624] hover:border-[#34D399] text-[#34D399] text-xs font-semibold transition-colors cursor-pointer"
+                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded pb-btn-secondary text-xs cursor-pointer"
                 >
                   <span>Device Manager</span>
                 </button>
@@ -205,7 +205,7 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               <button
                 type="button"
                 onClick={onJumpToUpdates}
-                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-sky-500/30 bg-[#0B1624] hover:border-[#38BDF8] text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded pb-btn-secondary text-xs cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Back to Drivers</span>
@@ -213,16 +213,16 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-sky-500/15 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-slate-400">
+          <div className="mt-4 pt-3 border-t border-slate-700/60 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs text-slate-400">
             <span>
               System: <strong className="text-slate-100">{specs.osBuild}</strong>
             </span>
             <span>
-              Devices checked: <strong className="font-mono text-[#38BDF8] tabular-nums">{driverCount}</strong>
+              Devices checked: <strong className="font-mono text-white tabular-nums">{driverCount}</strong>
             </span>
             <span>
               Mode:{' '}
-              <strong className={isElectron ? 'text-[#34D399]' : 'text-[#FBBF24]'}>
+              <strong className={isElectron ? 'text-teal-300' : 'text-amber-300'}>
                 {isElectron ? 'Safe read-only scan' : 'Web preview'}
               </strong>
             </span>
@@ -233,13 +233,13 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
         {warnings.length > 0 && (
           <section
             role="status"
-            className="rounded-lg border border-[#FBBF24]/35 bg-[#FBBF24]/8 px-4 py-3 space-y-1.5"
+            className="rounded-lg pb-alert-warning px-4 py-3 space-y-1.5"
           >
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#FBBF24]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>Scan Notes</span>
             </div>
-            <ul className="list-disc pl-5 text-xs text-slate-300 space-y-1">
+            <ul className="list-disc pl-5 text-xs text-slate-200 space-y-1">
               {warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}
@@ -251,9 +251,9 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
         {scanError && (
           <section
             role="alert"
-            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center gap-2.5 text-xs text-rose-200"
+            className="rounded-lg pb-alert-critical px-4 py-3 flex items-center gap-2.5 text-xs"
           >
-            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+            <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
             <span>{scanError}</span>
           </section>
         )}
@@ -262,23 +262,21 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
         {lastRestartResult && (
           <section
             role="status"
-            className={`rounded-lg border px-4 py-3 flex items-center justify-between gap-3 text-xs ${
+            className={`rounded-lg px-4 py-3 flex items-center justify-between gap-3 text-xs ${
               lastRestartResult.success
-                ? 'border-[#34D399]/40 bg-[#34D399]/10 text-emerald-100'
+                ? 'pb-alert-ok'
                 : lastRestartResult.canceledByUser
-                ? 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-amber-100'
-                : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                ? 'pb-alert-warning'
+                : 'pb-alert-critical'
             }`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
               {lastRestartResult.success ? (
-                <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-teal-300 shrink-0" />
+              ) : lastRestartResult.canceledByUser ? (
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
               ) : (
-                <AlertTriangle
-                  className={`w-4 h-4 shrink-0 ${
-                    lastRestartResult.canceledByUser ? 'text-[#FBBF24]' : 'text-rose-400'
-                  }`}
-                />
+                <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
               )}
               <span className="break-words">{lastRestartResult.message}</span>
             </div>
@@ -343,10 +341,8 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               <AlertTriangle className="w-3.5 h-3.5" />
               <span>Hardware Errors</span>
               <span
-                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border ${
-                  faultingDevices.length > 0
-                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-400'
-                    : 'border-sky-500/20 bg-[#070D14] text-slate-400'
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums ${
+                  faultingDevices.length > 0 ? 'pb-badge-critical' : 'pb-badge-neutral'
                 }`}
               >
                 {faultingDevices.length}
@@ -367,10 +363,8 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               <FileWarning className="w-3.5 h-3.5" />
               <span>Recent Crashes</span>
               <span
-                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border ${
-                  crashEvents.length > 0
-                    ? 'border-[#FBBF24]/40 bg-[#FBBF24]/15 text-[#FBBF24]'
-                    : 'border-sky-500/20 bg-[#070D14] text-slate-400'
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums ${
+                  crashEvents.length > 0 ? 'pb-badge-warning' : 'pb-badge-neutral'
                 }`}
               >
                 {crashEvents.length}
@@ -391,10 +385,8 @@ export const DriverHealthView: React.FC<DriverHealthViewProps> = ({
               <HardDrive className="w-3.5 h-3.5" />
               <span>Blue Screen Reports</span>
               <span
-                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums border ${
-                  minidumps.length > 0
-                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-400'
-                    : 'border-sky-500/20 bg-[#070D14] text-slate-400'
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] tabular-nums ${
+                  minidumps.length > 0 ? 'pb-badge-critical' : 'pb-badge-neutral'
                 }`}
               >
                 {minidumps.length}

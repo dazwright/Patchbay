@@ -5,14 +5,17 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   EyeOff,
+  Info,
   Layers,
   List,
   Search,
+  ShieldAlert,
 } from 'lucide-react';
 import type { DriverCrashEvent, DriverCrashSource } from '../../types/health';
 import {
@@ -50,11 +53,21 @@ const SOURCE_LABELS: Record<DriverCrashSource, string> = {
 };
 
 const LEVEL_BADGE_CLASSES: Record<DriverCrashEvent['level'], string> = {
-  critical: 'border-rose-500/40 bg-rose-500/15 text-rose-400',
-  error: 'border-rose-500/35 bg-rose-500/10 text-rose-300',
-  warning: 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-[#FBBF24]',
-  info: 'border-sky-500/30 bg-sky-500/10 text-[#38BDF8]',
+  critical: 'pb-badge-critical',
+  error: 'pb-badge-critical',
+  warning: 'pb-badge-warning',
+  info: 'pb-badge-neutral',
 };
+
+function renderLevelIcon(level: DriverCrashEvent['level']) {
+  if (level === 'critical' || level === 'error') {
+    return <ShieldAlert className="w-3 h-3 shrink-0" />;
+  }
+  if (level === 'warning') {
+    return <AlertTriangle className="w-3 h-3 shrink-0" />;
+  }
+  return <Info className="w-3 h-3 shrink-0" />;
+}
 
 /** Formats an ISO-8601 Event Log timestamp into a compact local date/time label. */
 function formatEventTime(iso: string): string {
@@ -128,12 +141,12 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
 
   if (events.length === 0) {
     return (
-      <div className="rounded-lg border border-[#34D399]/25 bg-[#070D14]/70 px-6 py-10 text-center space-y-2">
-        <CheckCircle2 className="w-7 h-7 text-[#34D399] mx-auto" />
-        <div className="text-sm font-semibold text-[#34D399]">
+      <div className="rounded-lg pb-alert-ok px-6 py-10 text-center space-y-2">
+        <CheckCircle2 className="w-7 h-7 text-teal-300 mx-auto" />
+        <div className="text-sm font-semibold text-teal-200">
           No Crashes Found in the Last {lookbackDays} Days
         </div>
-        <p className="text-xs text-slate-400 max-w-md mx-auto">
+        <p className="text-xs text-slate-300 max-w-md mx-auto">
           Windows hasn&apos;t recorded any driver crashes, graphics freezes, or Blue Screen errors
           during this period.
         </p>
@@ -253,14 +266,15 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${LEVEL_BADGE_CLASSES[grp.level]}`}
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded ${LEVEL_BADGE_CLASSES[grp.level]}`}
                         >
-                          {SOURCE_LABELS[grp.source]}
+                          {renderLevelIcon(grp.level)}
+                          <span>{SOURCE_LABELS[grp.source]}</span>
                         </span>
-                        <span className="font-mono text-[11px] font-bold text-white bg-sky-500/15 border border-sky-500/35 px-2 py-0.5 rounded tabular-nums">
+                        <span className="font-mono text-[11px] font-bold pb-badge-neutral px-2 py-0.5 rounded tabular-nums">
                           {`${grp.count}×`}
                         </span>
-                        <span className="font-mono text-[11px] text-sky-300 bg-[#070D14] border border-sky-500/25 px-2 py-0.5 rounded">
+                        <span className="font-mono text-[11px] pb-badge-neutral px-2 py-0.5 rounded">
                           {grp.culpritLabel}
                         </span>
                       </div>
@@ -273,7 +287,7 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => onJumpToDriver(grp.matchedDriverId!)}
-                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
+                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded pb-btn-action text-xs cursor-pointer"
                       >
                         <span>View Driver</span>
                         <ArrowUpRight className="w-3 h-3" />
@@ -284,7 +298,7 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                         type="button"
                         onClick={() => onIgnoreRule(grp.ignoreRule)}
                         title="Ignore and accept this driver warning"
-                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-sky-500/20 bg-[#070D14] hover:border-slate-400 text-slate-400 hover:text-slate-100 text-xs font-medium transition-colors cursor-pointer"
+                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded pb-btn-secondary text-xs cursor-pointer"
                       >
                         <EyeOff className="w-3 h-3" />
                         <span>Ignore</span>
@@ -339,7 +353,7 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                                 {ev.deviceId && (
                                   <span className="break-all">
                                     Device ID:{' '}
-                                    <strong className="font-mono text-sky-300">{ev.deviceId}</strong>
+                                    <strong className="font-mono text-slate-200">{ev.deviceId}</strong>
                                   </span>
                                 )}
                               </div>
@@ -392,12 +406,15 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${LEVEL_BADGE_CLASSES[ev.level]}`}
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded ${LEVEL_BADGE_CLASSES[ev.level]}`}
                         >
-                          {SOURCE_LABELS[ev.source]} · Event {ev.eventId}
+                          {renderLevelIcon(ev.level)}
+                          <span>
+                            {SOURCE_LABELS[ev.source]} · Event {ev.eventId}
+                          </span>
                         </span>
                         {ev.driverHint && (
-                          <span className="font-mono text-[11px] text-sky-300 bg-[#070D14] border border-sky-500/25 px-2 py-0.5 rounded">
+                          <span className="font-mono text-[11px] pb-badge-neutral px-2 py-0.5 rounded">
                             {ev.driverHint}
                           </span>
                         )}
@@ -411,7 +428,7 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => onJumpToDriver(ev.matchedDriverId!)}
-                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
+                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded pb-btn-action text-xs cursor-pointer"
                       >
                         <span>View Driver</span>
                         <ArrowUpRight className="w-3 h-3" />
@@ -438,7 +455,7 @@ export const CrashEventsPanel: React.FC<CrashEventsPanelProps> = ({
                       {ev.deviceId && (
                         <span className="break-all">
                           Device ID:{' '}
-                          <strong className="font-mono text-[11px] text-sky-300">
+                          <strong className="font-mono text-[11px] text-slate-200">
                             {ev.deviceId}
                           </strong>
                         </span>

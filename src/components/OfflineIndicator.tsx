@@ -13,9 +13,15 @@ export const OfflineIndicator: React.FC = () => {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg border border-amber-500">
-      <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>You&apos;re offline — showing your last saved scan. Connect to check for updates.</span>
+    <div
+      role="status"
+      className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-[#0E1624] border border-amber-400/50 border-l-4 border-l-amber-400 px-3.5 py-2.5 text-xs font-medium text-amber-100 shadow-lg"
+    >
+      <WifiOff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+      <span>
+        <strong className="text-amber-200">Offline:</strong> showing your last saved scan. Connect
+        to check for updates.
+      </span>
     </div>
   );
 };

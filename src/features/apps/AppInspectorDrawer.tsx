@@ -64,7 +64,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
         aria-label="App inspector"
         className="w-full lg:w-[370px] xl:w-[410px] shrink-0 bg-[#0A131F] border-t lg:border-t-0 lg:border-l border-sky-500/25 p-5 flex flex-col justify-center items-center text-center space-y-3"
       >
-        <Info className="w-8 h-8 text-sky-400/50" />
+        <Info className="w-8 h-8 text-slate-500" />
         <div className="space-y-1">
           <h2 className="text-sm font-semibold text-slate-200">Select an App to Inspect</h2>
           <p className="text-xs text-slate-400 max-w-xs">
@@ -74,11 +74,11 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
         </div>
 
         {queuedApps.length > 0 && (
-          <div className="w-full max-w-xs rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 space-y-2.5 text-left">
-            <div className="text-xs font-semibold text-rose-200">
+          <div className="w-full max-w-xs rounded-lg pb-alert-warning p-3 space-y-2.5 text-left">
+            <div className="text-xs font-semibold text-amber-200">
               {queuedApps.length} {queuedApps.length === 1 ? 'app' : 'apps'} in uninstall queue
             </div>
-            <p className="text-[11px] text-slate-300 truncate">
+            <p className="text-[11px] text-slate-200 truncate">
               {queuedApps.map((a) => a.name).join(', ')}
             </p>
             <div className="flex items-center gap-2">
@@ -86,7 +86,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
                 type="button"
                 disabled={isBusy}
                 onClick={onClearQueue}
-                className="h-8 px-2.5 rounded border border-sky-500/25 bg-[#070D14] text-slate-300 hover:text-white text-xs font-medium cursor-pointer"
+                className="h-8 px-2.5 rounded pb-btn-secondary text-xs cursor-pointer"
               >
                 Clear
               </button>
@@ -94,7 +94,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
                 type="button"
                 disabled={isBusy}
                 onClick={onRequestUninstallQueue}
-                className="flex-1 h-8 px-3 rounded bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="flex-1 h-8 px-3 rounded pb-btn-danger text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>
@@ -135,7 +135,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
             <p className="text-xs text-slate-400 truncate mt-0.5">{app.publisher}</p>
           </div>
           <span
-            className={`px-2 py-0.5 rounded border font-mono text-[10px] font-semibold shrink-0 ${sourceMeta.className}`}
+            className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0 ${sourceMeta.className}`}
           >
             {sourceMeta.label}
           </span>
@@ -143,10 +143,12 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-semibold ${safetyMeta.badgeClass}`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold ${safetyMeta.badgeClass}`}
           >
-            {safetyMeta.needsLoudWarning ? (
+            {app.safetyTier === 'system_critical' ? (
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            ) : safetyMeta.needsLoudWarning || app.safetyTier === 'bloatware_oem' ? (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             ) : (
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
             )}
@@ -161,9 +163,13 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
         {safetyMeta.needsLoudWarning && (
           <div
             role="alert"
-            className={`rounded-lg border p-3 text-xs leading-relaxed flex items-start gap-2.5 ${safetyMeta.bannerClass}`}
+            className={`rounded-lg p-3 text-xs leading-relaxed flex items-start gap-2.5 ${safetyMeta.bannerClass}`}
           >
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            {app.safetyTier === 'system_critical' ? (
+              <ShieldAlert className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+            )}
             <div className="space-y-1">
               <div className="font-semibold">
                 {app.safetyTier === 'system_critical'
@@ -178,12 +184,12 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
         )}
 
         {/* Plain-English "What this app is" */}
-        <section className="rounded-lg border border-sky-500/20 bg-[#070D14]/85 p-3.5 space-y-2">
+        <section className="rounded-lg border border-slate-700/70 bg-[#070D14]/85 p-3.5 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-[11px] font-mono uppercase tracking-wider text-[#38BDF8]">
+            <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-300">
               What This App Is
             </h3>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#0B1624] border border-sky-500/20 text-slate-400">
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded pb-badge-neutral">
               {confidenceLabel}
             </span>
           </div>
@@ -192,9 +198,9 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
 
         {/* Plain-English "Safe to Remove?" */}
         {!safetyMeta.needsLoudWarning && (
-          <section className="rounded-lg border border-sky-500/20 bg-[#070D14]/85 p-3.5 space-y-1.5">
+          <section className="rounded-lg border border-slate-700/70 bg-[#070D14]/85 p-3.5 space-y-1.5">
             <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399]" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-teal-300" />
               <span>What Happens If You Remove It</span>
             </h3>
             <p className="text-xs text-slate-300 leading-relaxed">{app.explanation.removalImpact}</p>
@@ -234,9 +240,9 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
           </dl>
 
           {app.wingetId && (
-            <div className="pt-2 border-t border-sky-500/15">
+            <div className="pt-2 border-t border-slate-700/60">
               <div className="text-[10px] uppercase font-mono text-slate-500">Winget Package ID</div>
-              <div className="font-mono text-[11px] text-[#38BDF8] break-all mt-0.5">
+              <div className="font-mono text-[11px] text-slate-200 break-all mt-0.5">
                 {app.wingetId}
               </div>
             </div>
@@ -267,7 +273,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
                   onJumpToUpdates();
                 }
               }}
-              className="w-full px-3 py-2 rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 text-[#38BDF8] text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer"
+              className="w-full px-3 py-2 rounded pb-btn-action text-xs flex items-center justify-between cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <Cpu className="w-3.5 h-3.5" />
@@ -280,10 +286,10 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
           <button
             type="button"
             onClick={onJumpToDisk}
-            className="w-full px-3 py-2 rounded border border-sky-500/25 bg-[#0B1624] hover:border-[#38BDF8]/60 text-slate-300 hover:text-white text-xs font-medium flex items-center justify-between transition-colors cursor-pointer"
+            className="w-full px-3 py-2 rounded pb-btn-secondary text-xs flex items-center justify-between cursor-pointer"
           >
             <span className="inline-flex items-center gap-2">
-              <HardDrive className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <HardDrive className="w-3.5 h-3.5 text-slate-300" />
               <span>Reclaim More Space in Disk Cleanup</span>
             </span>
             <span className="font-mono text-[10px] text-slate-400">DISK →</span>
@@ -294,9 +300,9 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
       {/* Bottom Sticky Action Footer — Linked Directly to the Uninstall Queue */}
       <div className="p-4 border-t border-sky-500/20 bg-[#0B1624] space-y-3">
         {hasQueue && (
-          <div className="rounded border border-sky-500/25 bg-[#070D14] px-3 py-2 text-[11px] space-y-1">
+          <div className="rounded border border-slate-700/80 bg-[#070D14] px-3 py-2 text-[11px] space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[#38BDF8]">
+              <span className="font-semibold text-slate-200">
                 Uninstall Queue ({queuedApps.length})
               </span>
               <button
@@ -337,10 +343,8 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
             type="button"
             disabled={isBusy}
             onClick={() => onToggleQueue(app.id)}
-            className={`h-9 px-3 rounded border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shrink-0 ${
-              isQueued
-                ? 'border-[#38BDF8] bg-[#38BDF8]/15 text-[#38BDF8]'
-                : 'border-sky-500/25 bg-[#070D14] text-slate-300 hover:border-[#38BDF8] hover:text-white'
+            className={`h-9 px-3 rounded text-xs inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
+              isQueued ? 'pb-btn-action' : 'pb-btn-secondary'
             }`}
           >
             {isQueued ? <ListMinus className="w-3.5 h-3.5" /> : <ListPlus className="w-3.5 h-3.5" />}
@@ -352,7 +356,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
               type="button"
               disabled={isBusy}
               onClick={onRequestUninstallQueue}
-              className="flex-1 h-9 px-3 rounded bg-rose-500 hover:bg-rose-400 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer min-w-0"
+              className="flex-1 h-9 px-3 rounded pb-btn-danger text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer min-w-0"
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">
@@ -366,7 +370,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
               type="button"
               disabled={isBusy}
               onClick={() => onRequestUninstallSingle(app)}
-              className="flex-1 h-9 px-3 rounded bg-rose-500 hover:bg-rose-400 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer min-w-0"
+              className="flex-1 h-9 px-3 rounded pb-btn-danger text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer min-w-0"
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Uninstall {app.name}</span>
