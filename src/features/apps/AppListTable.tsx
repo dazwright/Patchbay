@@ -4,7 +4,15 @@
  */
 
 import React from 'react';
-import { ArrowDown, ArrowUp, CheckSquare, ShieldAlert, Square } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  CheckSquare,
+  ShieldAlert,
+  Square,
+} from 'lucide-react';
 import type { InstalledAppItem } from '../../types/apps';
 import { formatBytes } from '../../services/diskCleanerService';
 import {
@@ -164,7 +172,7 @@ export const AppListTable: React.FC<AppListTableProps> = ({
                       </span>
                       {app.isProtectedSystemApp && (
                         <ShieldAlert
-                          className="w-3.5 h-3.5 text-rose-400 shrink-0"
+                          className="w-3.5 h-3.5 text-red-400 shrink-0"
                           aria-label="Protected system app"
                         />
                       )}
@@ -181,7 +189,7 @@ export const AppListTable: React.FC<AppListTableProps> = ({
 
                   <td className="py-2.5 px-2.5 hidden md:table-cell align-middle">
                     <span
-                      className={`inline-block px-1.5 py-0.5 rounded border font-mono text-[10px] font-semibold ${sourceMeta.className}`}
+                      className={`inline-block px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${sourceMeta.className}`}
                     >
                       {sourceMeta.label}
                     </span>
@@ -199,9 +207,18 @@ export const AppListTable: React.FC<AppListTableProps> = ({
 
                   <td className="py-2.5 px-3 align-middle">
                     <span
-                      className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${safetyMeta.badgeClass}`}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap ${safetyMeta.badgeClass}`}
                     >
-                      {safetyMeta.shortLabel}
+                      {app.safetyTier === 'system_critical' ? (
+                        <ShieldAlert className="w-3 h-3 shrink-0" />
+                      ) : app.safetyTier === 'shared_runtime' ||
+                        app.safetyTier === 'driver_suite' ||
+                        app.safetyTier === 'bloatware_oem' ? (
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                      ) : app.safetyTier === 'safe_to_remove' ? (
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      ) : null}
+                      <span>{safetyMeta.shortLabel}</span>
                     </span>
                   </td>
                 </tr>

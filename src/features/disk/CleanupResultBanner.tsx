@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Eye,
   RotateCw,
+  ShieldAlert,
   Terminal,
   X,
 } from 'lucide-react';
@@ -46,10 +47,10 @@ export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
     return (
       <section
         role="status"
-        className="rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-3 space-y-2 text-xs text-sky-100"
+        className="rounded-lg pb-alert-info px-4 py-3 space-y-2 text-xs"
       >
-        <div className="flex items-center gap-2.5 font-semibold">
-          <RotateCw className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />
+        <div className="flex items-center gap-2.5 font-semibold text-white">
+          <RotateCw className="w-4 h-4 text-slate-300 animate-spin shrink-0" />
           <span>
             {isDryRunning
               ? 'Calculating exact cleanup preview (no files will be modified)...'
@@ -57,7 +58,7 @@ export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
           </span>
         </div>
         {latest && (
-          <div className="font-mono text-[11px] text-sky-200/90 pl-6">{latest.message}</div>
+          <div className="font-mono text-[11px] text-slate-300 pl-6">{latest.message}</div>
         )}
       </section>
     );
@@ -72,27 +73,25 @@ export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
   const isSuccess = activeResult.success;
 
   const toneClass = isPreview
-    ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-sky-100'
+    ? 'pb-alert-info'
     : isCanceled
-      ? 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-amber-100'
+      ? 'pb-alert-warning'
       : isSuccess
-        ? 'border-[#34D399]/40 bg-[#34D399]/10 text-emerald-100'
-        : 'border-rose-500/40 bg-rose-500/10 text-rose-200';
+        ? 'pb-alert-ok'
+        : 'pb-alert-critical';
 
   return (
-    <section role="status" className={`rounded-lg border px-4 py-3.5 space-y-3 text-xs ${toneClass}`}>
+    <section role="status" className={`rounded-lg px-4 py-3.5 space-y-3 text-xs ${toneClass}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">
           {isPreview ? (
-            <Eye className="w-4 h-4 text-[#38BDF8] shrink-0 mt-0.5" />
+            <Eye className="w-4 h-4 text-slate-300 shrink-0 mt-0.5" />
           ) : isSuccess && !isCanceled ? (
-            <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" />
+            <CheckCircle2 className="w-4 h-4 text-teal-300 shrink-0 mt-0.5" />
+          ) : isCanceled ? (
+            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
           ) : (
-            <AlertTriangle
-              className={`w-4 h-4 shrink-0 mt-0.5 ${
-                isCanceled ? 'text-[#FBBF24]' : 'text-rose-400'
-              }`}
-            />
+            <ShieldAlert className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
           )}
 
           <div className="space-y-1">
@@ -156,7 +155,7 @@ export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
               className="rounded border border-white/10 bg-[#070D14]/60 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
             >
               <span className="truncate text-slate-200">{o.message}</span>
-              <span className="font-mono tabular-nums text-[#38BDF8] font-semibold shrink-0">
+              <span className="font-mono tabular-nums text-white font-semibold shrink-0">
                 {formatBytes(o.bytesFreed)}
               </span>
             </div>

@@ -90,7 +90,7 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
         {/* Header */}
         <div className="px-5 py-4 border-b border-sky-500/20 bg-[#0B1624] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <Trash2 className="w-5 h-5 text-rose-400 shrink-0" />
+            <Trash2 className="w-5 h-5 text-red-400 shrink-0" />
             <div>
               <h2 id="uninstall-modal-title" className="text-base font-bold text-white">
                 Confirm Uninstall ({apps.length} {apps.length === 1 ? 'App' : 'Apps'})
@@ -116,18 +116,21 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4">
           {!isElectron && (
-            <div className="rounded border border-[#FBBF24]/40 bg-[#FBBF24]/10 p-3 text-xs text-amber-100">
-              <strong>Browser Preview Mode:</strong> Live uninstalling is disabled in a web browser.
-              Open the PatchBay Windows desktop app to uninstall programs.
+            <div role="status" className="rounded pb-alert-warning p-3 text-xs flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+              <span>
+                <strong>Browser Preview Mode:</strong> Live uninstalling is disabled in a web browser.
+                Open the PatchBay Windows desktop app to uninstall programs.
+              </span>
             </div>
           )}
 
           {hasProtected && (
             <div
               role="alert"
-              className="rounded-lg border border-rose-500/50 bg-rose-500/15 p-3.5 text-xs text-rose-100 space-y-2"
+              className="rounded-lg pb-alert-critical p-3.5 text-xs space-y-2"
             >
-              <div className="font-bold flex items-center gap-2 text-rose-300">
+              <div className="font-bold flex items-center gap-2 text-red-300">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>Protected Windows System Package Included</span>
               </div>
@@ -141,7 +144,7 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
                   checked={allowProtectedOverride}
                   disabled={isUninstalling}
                   onChange={(e) => setAllowProtectedOverride(e.target.checked)}
-                  className="accent-rose-500 w-4 h-4"
+                  className="accent-red-500 w-4 h-4"
                 />
                 <span>I understand the risk (Expert override to allow protected app removal)</span>
               </label>
@@ -151,11 +154,11 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
           {hasRuntimeOrDriver && (
             <div
               role="alert"
-              className="rounded-lg border border-orange-400/45 bg-orange-500/10 p-3.5 text-xs text-orange-100 flex items-start gap-2.5"
+              className="rounded-lg pb-alert-warning p-3.5 text-xs flex items-start gap-2.5"
             >
-              <AlertTriangle className="w-4 h-4 text-orange-300 shrink-0 mt-0.5" />
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
               <div>
-                <div className="font-semibold text-orange-200">
+                <div className="font-semibold text-amber-200">
                   Shared Runtime or Hardware Driver Selected
                 </div>
                 <p className="mt-0.5 opacity-90">
@@ -181,7 +184,7 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span
-                      className={`px-2 py-0.5 rounded border text-[10px] font-medium ${safetyMeta.badgeClass}`}
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium ${safetyMeta.badgeClass}`}
                     >
                       {safetyMeta.shortLabel}
                     </span>
@@ -197,18 +200,18 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
           {totalBytes > 0 && (
             <div className="text-xs text-slate-400 flex items-center justify-between px-1">
               <span>Estimated space used by selected apps:</span>
-              <span className="font-mono font-semibold text-[#38BDF8] tabular-nums">
+              <span className="font-mono font-semibold text-white tabular-nums">
                 {formatBytes(totalBytes)}
               </span>
             </div>
           )}
 
           {/* Safety & Execution Toggles */}
-          <div className="rounded-lg border border-sky-500/20 bg-[#0B1624] p-3.5 space-y-3 text-xs">
+          <div className="rounded-lg border border-slate-700/70 bg-[#0B1624] p-3.5 space-y-3 text-xs">
             <label className="flex items-start justify-between gap-3 cursor-pointer">
               <div>
                 <div className="font-semibold text-slate-100 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#34D399]" />
+                  <ShieldCheck className="w-3.5 h-3.5 text-teal-300" />
                   <span>Create a Windows System Restore Point first (Recommended)</span>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-0.5">
@@ -220,7 +223,7 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
                 checked={createRestorePoint}
                 disabled={isUninstalling}
                 onChange={(e) => setCreateRestorePoint(e.target.checked)}
-                className="accent-[#34D399] w-4 h-4 mt-0.5 shrink-0"
+                className="accent-emerald-500 w-4 h-4 mt-0.5 shrink-0"
               />
             </label>
 
@@ -250,8 +253,8 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
 
           {/* Live Execution Progress Stream */}
           {(isUninstalling || progressEvents.length > 0 || lastResult) && (
-            <div className="rounded-lg border border-sky-500/25 bg-[#070D14] p-3 space-y-2">
-              <div className="flex items-center justify-between text-[11px] font-mono text-[#38BDF8]">
+            <div className="rounded-lg border border-slate-700/80 bg-[#070D14] p-3 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-mono text-slate-300">
                 <span className="inline-flex items-center gap-1.5">
                   <Terminal className="w-3.5 h-3.5" />
                   <span>{isUninstalling ? 'UNINSTALL IN PROGRESS...' : 'UNINSTALL LOG'}</span>
@@ -275,7 +278,7 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
                       </div>
                     ))}
                     {lastResult.error && lastResult.outcomes.length === 0 && (
-                      <div className="text-rose-300">{lastResult.error}</div>
+                      <div className="text-red-300">{lastResult.error}</div>
                     )}
                   </>
                 )}
@@ -283,11 +286,15 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
 
               {lastResult && !isUninstalling && (
                 <div
-                  className={`pt-2 border-t border-sky-500/15 text-xs flex items-center gap-2 ${
-                    lastResult.success ? 'text-[#34D399]' : 'text-[#FBBF24]'
+                  className={`pt-2 border-t border-slate-700/60 text-xs flex items-center gap-2 ${
+                    lastResult.success ? 'text-teal-300' : 'text-amber-300'
                   }`}
                 >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  {lastResult.success ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                  )}
                   <span>
                     {lastResult.success
                       ? lastResult.leftovers.length > 0
@@ -309,7 +316,7 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
             type="button"
             disabled={isUninstalling}
             onClick={onClose}
-            className="h-9 px-4 rounded border border-sky-500/25 bg-[#070D14] hover:border-sky-400 text-slate-300 hover:text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+            className="h-9 px-4 rounded pb-btn-secondary text-xs cursor-pointer"
           >
             {lastResult ? 'Close' : 'Cancel'}
           </button>
@@ -319,7 +326,7 @@ export const UninstallConfirmModal: React.FC<UninstallConfirmModalProps> = ({
               type="button"
               disabled={!canProceed}
               onClick={() => void handleRun()}
-              className="h-9 px-4 rounded bg-rose-500 hover:bg-rose-400 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+              className="h-9 px-4 rounded pb-btn-danger text-xs inline-flex items-center gap-2 cursor-pointer"
             >
               {isUninstalling ? (
                 <>

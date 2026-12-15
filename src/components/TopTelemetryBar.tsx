@@ -14,6 +14,9 @@ import {
   Activity,
   HardDrive,
   AppWindow,
+  AlertTriangle,
+  CheckCircle2,
+  ListChecks,
 } from 'lucide-react';
 import { PatchBayLogo } from './PatchBayLogo';
 import { SystemSpecs } from '../types/driver';
@@ -77,14 +80,14 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
     label: string;
     icon: React.ReactNode;
     badge?: string;
-    badgeTone?: 'amber' | 'emerald' | 'rose' | 'sky';
+    badgeTone?: 'warning' | 'critical' | 'neutral';
   }> = [
     {
       id: 'updates',
       label: 'Drivers',
       icon: <Cpu className="w-3.5 h-3.5 shrink-0" />,
       badge: outdatedCount > 0 ? String(outdatedCount) : undefined,
-      badgeTone: outdatedCount > 0 ? 'amber' : 'emerald',
+      badgeTone: outdatedCount > 0 ? 'warning' : 'neutral',
     },
     {
       id: 'health',
@@ -94,14 +97,14 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         typeof healthFaultCount === 'number' && healthFaultCount > 0
           ? String(healthFaultCount)
           : undefined,
-      badgeTone: 'rose',
+      badgeTone: 'critical',
     },
     {
       id: 'disk',
       label: 'Disk Cleanup',
       icon: <HardDrive className="w-3.5 h-3.5 shrink-0" />,
       badge: reclaimableLabel,
-      badgeTone: 'sky',
+      badgeTone: 'neutral',
     },
     {
       id: 'apps',
@@ -114,15 +117,14 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           ? String(installedAppCount)
           : undefined,
       badgeTone:
-        typeof bloatwareAppCount === 'number' && bloatwareAppCount > 0 ? 'amber' : 'sky',
+        typeof bloatwareAppCount === 'number' && bloatwareAppCount > 0 ? 'warning' : 'neutral',
     },
   ];
 
-  const badgeToneClasses: Record<'amber' | 'emerald' | 'rose' | 'sky', string> = {
-    amber: 'bg-[#FBBF24]/15 text-[#FBBF24] border-[#FBBF24]/40',
-    emerald: 'bg-[#34D399]/15 text-[#34D399] border-[#34D399]/40',
-    rose: 'bg-rose-500/15 text-rose-400 border-rose-500/40',
-    sky: 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/40',
+  const badgeToneClasses: Record<'warning' | 'critical' | 'neutral', string> = {
+    warning: 'pb-badge-warning',
+    critical: 'pb-badge-critical',
+    neutral: 'pb-badge-neutral',
   };
 
   return (
@@ -172,30 +174,39 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         </nav>
       </div>
 
-      {/* Center: System status strip */}
-      <div className="hidden 2xl:flex items-center gap-2.5 text-xs text-slate-300 bg-[#070D14] border border-sky-500/20 px-3.5 py-1.5 rounded">
+      {/* Center: System status strip (plain non-button telemetry) */}
+      <div className="hidden 2xl:flex items-center gap-2.5 text-xs text-slate-300 bg-[#070D14] border border-slate-700/70 px-3.5 py-1.5 rounded">
         <span className="text-slate-200 font-medium truncate max-w-[200px]">{specs.osBuild}</span>
-        <span className="text-sky-500/50" aria-hidden="true">•</span>
+        <span className="text-slate-600" aria-hidden="true">•</span>
         <span
-          className={
+          className={`inline-flex items-center gap-1.5 font-semibold ${
             isScanning || isCheckingSdio
-              ? 'text-[#38BDF8] font-semibold'
+              ? 'text-slate-200'
               : specs.wuaStatus === 'unavailable' || outdatedCount > 0
-              ? 'text-[#FBBF24] font-semibold'
-              : 'text-[#34D399] font-semibold'
-          }
+              ? 'text-amber-300'
+              : 'text-teal-300'
+          }`}
         >
-          {isScanning
-            ? 'Scanning your PC...'
-            : isCheckingSdio
-            ? 'Checking driver library...'
-            : specs.wuaStatus === 'unavailable' &&
-              specs.catalogStatus === 'unavailable' &&
-              !specs.sdioScanRan
-            ? "Couldn't reach update servers"
-            : outdatedCount > 0
-            ? `${outdatedCount} ${outdatedCount === 1 ? 'update available' : 'updates available'}`
-            : 'All drivers up to date'}
+          {isScanning || isCheckingSdio ? (
+            <RotateCw className="w-3 h-3 animate-spin text-slate-400 shrink-0" />
+          ) : specs.wuaStatus === 'unavailable' || outdatedCount > 0 ? (
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span>
+            {isScanning
+              ? 'Scanning your PC...'
+              : isCheckingSdio
+              ? 'Checking driver library...'
+              : specs.wuaStatus === 'unavailable' &&
+                specs.catalogStatus === 'unavailable' &&
+                !specs.sdioScanRan
+              ? "Couldn't reach update servers"
+              : outdatedCount > 0
+              ? `${outdatedCount} ${outdatedCount === 1 ? 'update available' : 'updates available'}`
+              : 'All drivers up to date'}
+          </span>
         </span>
       </div>
 
@@ -207,12 +218,8 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             onClick={onOpenSdioModal}
             disabled={isExecuting}
             title="Manage the Extra Driver Library (finds updates Windows Update sometimes misses)"
-            className={`h-9 px-3 inline-flex items-center gap-1.5 rounded border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              isCheckingSdio
-                ? 'border-[#38BDF8] bg-[#38BDF8]/15 text-[#38BDF8]'
-                : sdioInstalled && sdioIndexes > 0
-                ? 'border-[#34D399]/40 bg-[#0B1624] text-[#34D399] hover:border-[#34D399]'
-                : 'border-sky-500/25 bg-[#0B1624] text-slate-300 hover:border-[#38BDF8] hover:text-white'
+            className={`h-9 px-3 inline-flex items-center gap-1.5 rounded text-xs cursor-pointer whitespace-nowrap ${
+              isCheckingSdio ? 'pb-btn-action' : 'pb-btn-secondary'
             }`}
           >
             {isCheckingSdio ? (
@@ -236,10 +243,8 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             onClick={onToggleExpertMode}
             title="Show technical details such as Hardware IDs, file names, and driver pack info"
             aria-pressed={expertMode}
-            className={`h-9 px-3 inline-flex items-center gap-1.5 rounded border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              expertMode
-                ? 'border-[#38BDF8] bg-[#38BDF8]/15 text-[#38BDF8]'
-                : 'border-sky-500/25 bg-[#0B1624] text-slate-400 hover:text-slate-200 hover:border-sky-400/50'
+            className={`h-9 px-3 inline-flex items-center gap-1.5 rounded text-xs cursor-pointer whitespace-nowrap ${
+              expertMode ? 'pb-btn-action' : 'pb-btn-secondary'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
@@ -252,16 +257,16 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             disabled={isScanning || isExecuting}
             title="Scan your PC for driver updates"
             aria-label="Scan for driver updates"
-            className="h-9 w-9 inline-flex items-center justify-center rounded border border-sky-500/25 bg-[#0B1624] hover:bg-sky-500/10 hover:border-[#38BDF8] text-slate-300 hover:text-[#38BDF8] transition-colors disabled:opacity-40 cursor-pointer"
+            className="h-9 w-9 inline-flex items-center justify-center rounded pb-btn-action cursor-pointer"
           >
-            <RotateCw className={`w-4 h-4 ${isScanning ? 'animate-spin text-[#38BDF8]' : ''}`} />
+            <RotateCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
           </button>
 
           <button
             type="button"
             onClick={onPatchAll}
             disabled={stagedCount === 0 || isExecuting || isScanning}
-            className="h-9 px-4 inline-flex items-center gap-2 rounded text-xs font-semibold bg-[#38BDF8] hover:bg-sky-300 text-[#070D14] disabled:bg-slate-800 disabled:text-slate-500 disabled:border disabled:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-9 px-4 inline-flex items-center gap-2 rounded text-xs pb-btn-positive whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>
               {isExecuting
@@ -274,38 +279,39 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           </button>
         </div>
       ) : activeSection === 'apps' ? (
-        <div className="flex items-center gap-2 text-xs text-slate-400 shrink-0 max-w-[460px]">
+        <div className="flex items-center gap-2.5 text-xs text-slate-400 shrink-0 max-w-[460px]">
           {queuedAppNames.length > 0 ? (
             <div
               title={`Queued to uninstall: ${queuedAppNames.join(', ')}`}
               aria-label="Apps in uninstall queue"
-              className="px-2.5 py-1 rounded bg-rose-500/15 border border-rose-500/45 text-rose-200 font-medium flex items-center gap-1.5 min-w-0"
+              className="px-2.5 py-1 rounded pb-alert-warning text-xs font-medium flex items-center gap-1.5 min-w-0"
             >
-              <span className="font-mono text-[11px] font-bold text-rose-300 shrink-0">
+              <ListChecks className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="font-mono text-[11px] font-bold text-amber-200 shrink-0">
                 Queue ({queuedAppNames.length}):
               </span>
-              <span className="truncate">
+              <span className="truncate text-slate-100">
                 {queuedAppNames.length <= 2
                   ? queuedAppNames.join(', ')
                   : `${queuedAppNames.slice(0, 2).join(', ')} +${queuedAppNames.length - 2} more`}
               </span>
             </div>
           ) : (
-            <span className="px-2.5 py-1 rounded bg-[#070D14] border border-sky-500/20 text-slate-400">
+            <span className="text-slate-400 font-medium">
               Uninstall Queue: Empty
             </span>
           )}
-          <span className="hidden xl:inline px-2.5 py-1 rounded bg-[#070D14] border border-[#38BDF8]/30 text-[#38BDF8] font-medium shrink-0">
-            Installed Apps
+          <span className="hidden xl:inline text-slate-500 font-mono text-[11px] uppercase tracking-wider shrink-0">
+            · Installed Apps
           </span>
         </div>
       ) : (
-        <div className="flex items-center gap-2 text-xs text-slate-400 shrink-0">
-          <span className="hidden md:inline px-2.5 py-1 rounded bg-[#070D14] border border-sky-500/20 text-slate-300">
+        <div className="flex items-center gap-2.5 text-xs text-slate-400 shrink-0">
+          <span className="hidden md:inline text-slate-300 font-medium">
             {specs.osBuild}
           </span>
-          <span className="px-2.5 py-1 rounded bg-[#070D14] border border-[#38BDF8]/30 text-[#38BDF8] font-medium">
-            {activeSection === 'health' ? 'PC Health Check' : 'Disk Cleanup'}
+          <span className="text-slate-500 font-mono text-[11px] uppercase tracking-wider">
+            · {activeSection === 'health' ? 'PC Health Check' : 'Disk Cleanup'}
           </span>
         </div>
       )}

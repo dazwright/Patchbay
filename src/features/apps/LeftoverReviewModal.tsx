@@ -63,7 +63,7 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
         {/* Header */}
         <div className="px-5 py-4 border-b border-sky-500/20 bg-[#0B1624] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <FolderX className="w-5 h-5 text-[#38BDF8] shrink-0" />
+            <FolderX className="w-5 h-5 text-slate-300 shrink-0" />
             <div>
               <h2 id="leftover-modal-title" className="text-base font-bold text-white">
                 Review Leftover Files ({leftovers.length})
@@ -89,8 +89,8 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4">
-          <div className="rounded border border-[#34D399]/30 bg-[#34D399]/10 p-3 text-xs text-emerald-100 flex items-start gap-2">
-            <ShieldCheck className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" />
+          <div className="rounded pb-alert-ok p-3 text-xs flex items-start gap-2">
+            <ShieldCheck className="w-4 h-4 text-teal-300 shrink-0 mt-0.5" />
             <span>
               PatchBay never wipes shared Windows registry keys or shared vendor directories. Uncheck
               any folder you want to keep (for example, saved app settings).
@@ -98,7 +98,7 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
           </div>
 
           {leftovers.length > 0 && (
-            <div className="rounded-lg border border-sky-500/20 bg-[#070D14] divide-y divide-sky-500/10">
+            <div className="rounded-lg border border-slate-700/70 bg-[#070D14] divide-y divide-slate-700/50">
               {leftovers.map((item) => {
                 const checked = selectedIds.includes(item.id);
                 return (
@@ -118,7 +118,7 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
                         <span className="text-xs font-semibold text-slate-100">
                           {item.appName} — {getLeftoverKindLabel(item.kind)}
                         </span>
-                        <span className="font-mono text-xs tabular-nums text-[#38BDF8] shrink-0">
+                        <span className="font-mono text-xs tabular-nums text-slate-200 shrink-0">
                           {formatBytes(item.sizeBytes)}
                         </span>
                       </div>
@@ -136,18 +136,18 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
           )}
 
           {lastResult && (
-            <div className="rounded-lg border border-sky-500/25 bg-[#0B1624] p-3.5 text-xs space-y-2">
+            <div className="rounded-lg border border-slate-700/80 bg-[#0B1624] p-3.5 text-xs space-y-2">
               {lastResult.canceledByUser ? (
-                <div className="font-semibold text-[#FBBF24] flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                <div className="font-semibold text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
                   <span>
                     Windows administrator permission was canceled, so protected leftover folders
                     were not removed.
                   </span>
                 </div>
               ) : (
-                <div className="font-semibold text-[#34D399] flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <div className="font-semibold text-teal-200 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-teal-300 shrink-0" />
                   <span>
                     Freed {formatBytes(lastResult.totalBytesFreed)} ({lastResult.totalItemsRemoved}{' '}
                     files removed)
@@ -156,23 +156,23 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
               )}
 
               {lastResult.totalSkippedLocked > 0 && (
-                <p className="text-[#FBBF24]">
+                <p className="text-amber-300">
                   {lastResult.totalSkippedLocked} file(s) were in use by another program and safely
                   skipped. Restarting your PC will release any remaining file locks.
                 </p>
               )}
 
               {lastResult.outcomes.length > 0 && (
-                <div className="pt-2 border-t border-sky-500/15 space-y-1 font-mono text-[11px] text-slate-300">
+                <div className="pt-2 border-t border-slate-700/60 space-y-1 font-mono text-[11px] text-slate-300">
                   {lastResult.outcomes.map((o) => (
                     <div key={o.leftoverId} className="leading-relaxed break-all">
                       <span
                         className={
                           o.status === 'done'
-                            ? 'text-[#34D399]'
+                            ? 'text-teal-300'
                             : o.status === 'partial'
-                            ? 'text-[#FBBF24]'
-                            : 'text-rose-300'
+                            ? 'text-amber-300'
+                            : 'text-red-300'
                         }
                       >
                         [{o.status.toUpperCase()}]
@@ -200,7 +200,7 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
               type="button"
               disabled={isCleaning}
               onClick={onClose}
-              className="h-9 px-4 rounded border border-sky-500/25 bg-[#070D14] hover:border-sky-400 text-slate-300 hover:text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+              className="h-9 px-4 rounded pb-btn-secondary text-xs cursor-pointer"
             >
               {leftovers.length === 0 ? 'Done' : 'Keep Files & Close'}
             </button>
@@ -210,7 +210,7 @@ export const LeftoverReviewModal: React.FC<LeftoverReviewModalProps> = ({
                 type="button"
                 disabled={selectedIds.length === 0 || isCleaning}
                 onClick={() => void onCleanSelected(selectedIds)}
-                className="h-9 px-4 rounded bg-[#38BDF8] hover:bg-sky-300 disabled:bg-slate-800 disabled:text-slate-500 text-[#070D14] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+                className="h-9 px-4 rounded pb-btn-danger text-xs inline-flex items-center gap-2 cursor-pointer"
               >
                 {isCleaning ? (
                   <>

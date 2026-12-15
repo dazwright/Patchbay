@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Activity, AlertTriangle, FileWarning, HardDrive, ShieldCheck } from 'lucide-react';
+import { Activity, AlertTriangle, FileWarning, HardDrive, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { DriverHealthScanPayload, HealthSeverity } from '../../types/health';
 
 /** Props for {@link StabilityScoreCard}. */
@@ -13,28 +13,31 @@ interface StabilityScoreCardProps {
   isScanning: boolean;
 }
 
-/** CAD Blueprint palette tokens mapped to each host health severity tier. */
+/** Color-blind-safe semantic status tokens paired with distinct severity icons. */
 const SEVERITY_STYLES: Record<
   HealthSeverity,
-  { stroke: string; badge: string; label: string; text: string }
+  { stroke: string; badge: string; label: string; text: string; iconKind: 'ok' | 'warning' | 'critical' }
 > = {
   healthy: {
-    stroke: '#34D399',
-    badge: 'border-[#34D399]/40 bg-[#34D399]/10 text-[#34D399]',
+    stroke: '#2DD4BF',
+    badge: 'pb-badge-ok',
     label: 'Healthy',
-    text: 'text-[#34D399]',
+    text: 'text-teal-300',
+    iconKind: 'ok',
   },
   degraded: {
     stroke: '#FBBF24',
-    badge: 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-[#FBBF24]',
+    badge: 'pb-badge-warning',
     label: 'Needs Attention',
-    text: 'text-[#FBBF24]',
+    text: 'text-amber-300',
+    iconKind: 'warning',
   },
   critical: {
-    stroke: '#FB7185',
-    badge: 'border-rose-500/40 bg-rose-500/15 text-rose-400',
+    stroke: '#EF4444',
+    badge: 'pb-badge-critical',
     label: 'Critical',
-    text: 'text-rose-400',
+    text: 'text-red-400',
+    iconKind: 'critical',
   },
 };
 
@@ -74,9 +77,10 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
   const style = isUnavailable
     ? {
         stroke: '#64748B',
-        badge: 'border-[#FBBF24]/40 bg-[#FBBF24]/10 text-[#FBBF24]',
+        badge: 'pb-badge-warning',
         label: 'Scan Unavailable',
         text: 'text-slate-300',
+        iconKind: 'warning' as const,
       }
     : SEVERITY_STYLES[severity];
 
@@ -136,14 +140,20 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded border ${style.badge}`}
+              className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded ${style.badge}`}
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              {style.label}
+              {style.iconKind === 'ok' ? (
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              ) : style.iconKind === 'warning' ? (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{style.label}</span>
             </span>
           </div>
           <div className="text-xs text-slate-400 space-y-0.5">
-            <div className="text-[#38BDF8] font-medium">
+            <div className="text-slate-300 font-medium">
               {payload ? SCAN_STATUS_LABELS[payload.status] : 'Scanning...'}
             </div>
             <div className="font-mono text-[11px] tabular-nums">
@@ -153,74 +163,74 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
         </div>
       </div>
 
-      {/* Center: 4 Summary Counters */}
+      {/* Center: 4 Summary Counters (non-button readouts) */}
       <div className="lg:col-span-4 rounded-lg border border-sky-500/20 bg-[#0A131F]/95 p-4 grid grid-cols-2 gap-3">
-        <div className="rounded border border-sky-500/15 bg-[#070D14]/80 p-3 flex flex-col justify-between">
+        <div className="rounded border border-slate-700/70 bg-[#070D14]/80 p-3 flex flex-col justify-between">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Hardware Errors</span>
-            <AlertTriangle
+            <ShieldAlert
               className={`w-3.5 h-3.5 ${
-                (summary?.faultingDeviceCount ?? 0) > 0 ? 'text-rose-400' : 'text-slate-500'
+                (summary?.faultingDeviceCount ?? 0) > 0 ? 'text-red-400' : 'text-slate-500'
               }`}
             />
           </div>
           <div
             className={`font-mono text-2xl font-bold tabular-nums mt-1 ${
-              (summary?.faultingDeviceCount ?? 0) > 0 ? 'text-rose-400' : 'text-slate-100'
+              (summary?.faultingDeviceCount ?? 0) > 0 ? 'text-red-400' : 'text-slate-100'
             }`}
           >
             {summary?.faultingDeviceCount ?? 0}
           </div>
         </div>
 
-        <div className="rounded border border-sky-500/15 bg-[#070D14]/80 p-3 flex flex-col justify-between">
+        <div className="rounded border border-slate-700/70 bg-[#070D14]/80 p-3 flex flex-col justify-between">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Driver Crashes</span>
             <FileWarning
               className={`w-3.5 h-3.5 ${
-                (summary?.crashEventCount ?? 0) > 0 ? 'text-[#FBBF24]' : 'text-slate-500'
+                (summary?.crashEventCount ?? 0) > 0 ? 'text-amber-300' : 'text-slate-500'
               }`}
             />
           </div>
           <div
             className={`font-mono text-2xl font-bold tabular-nums mt-1 ${
-              (summary?.crashEventCount ?? 0) > 0 ? 'text-[#FBBF24]' : 'text-slate-100'
+              (summary?.crashEventCount ?? 0) > 0 ? 'text-amber-300' : 'text-slate-100'
             }`}
           >
             {summary?.crashEventCount ?? 0}
           </div>
         </div>
 
-        <div className="rounded border border-sky-500/15 bg-[#070D14]/80 p-3 flex flex-col justify-between">
+        <div className="rounded border border-slate-700/70 bg-[#070D14]/80 p-3 flex flex-col justify-between">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Graphics Freezes</span>
             <Activity
               className={`w-3.5 h-3.5 ${
-                (summary?.tdrResetCount ?? 0) > 0 ? 'text-[#38BDF8]' : 'text-slate-500'
+                (summary?.tdrResetCount ?? 0) > 0 ? 'text-amber-300' : 'text-slate-500'
               }`}
             />
           </div>
           <div
             className={`font-mono text-2xl font-bold tabular-nums mt-1 ${
-              (summary?.tdrResetCount ?? 0) > 0 ? 'text-[#38BDF8]' : 'text-slate-100'
+              (summary?.tdrResetCount ?? 0) > 0 ? 'text-amber-300' : 'text-slate-100'
             }`}
           >
             {summary?.tdrResetCount ?? 0}
           </div>
         </div>
 
-        <div className="rounded border border-sky-500/15 bg-[#070D14]/80 p-3 flex flex-col justify-between">
+        <div className="rounded border border-slate-700/70 bg-[#070D14]/80 p-3 flex flex-col justify-between">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Blue Screens</span>
             <HardDrive
               className={`w-3.5 h-3.5 ${
-                (summary?.minidumpCount ?? 0) > 0 ? 'text-rose-400' : 'text-slate-500'
+                (summary?.minidumpCount ?? 0) > 0 ? 'text-red-400' : 'text-slate-500'
               }`}
             />
           </div>
           <div
             className={`font-mono text-2xl font-bold tabular-nums mt-1 ${
-              (summary?.minidumpCount ?? 0) > 0 ? 'text-rose-400' : 'text-slate-100'
+              (summary?.minidumpCount ?? 0) > 0 ? 'text-red-400' : 'text-slate-100'
             }`}
           >
             {summary?.minidumpCount ?? 0}
@@ -230,7 +240,7 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
 
       {/* Right: Score Breakdown */}
       <div className="lg:col-span-4 rounded-lg border border-sky-500/20 bg-[#0A131F]/95 p-4 flex flex-col">
-        <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-sky-500/15">
+        <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-700/60">
           <span className="text-xs font-semibold text-slate-400">
             What Affected Your Score
           </span>
@@ -238,15 +248,15 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
         </div>
 
         {isUnavailable ? (
-          <div className="flex-1 flex items-center gap-2.5 rounded border border-[#FBBF24]/30 bg-[#FBBF24]/8 px-3 py-3 text-xs text-amber-100">
-            <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0" />
+          <div className="flex-1 flex items-center gap-2.5 rounded pb-alert-warning px-3 py-3 text-xs">
+            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
             <span>
               Health checks couldn&apos;t run because Windows blocked access to system logs.
             </span>
           </div>
         ) : !summary || summary.scoreDeductions.length === 0 ? (
-          <div className="flex-1 flex items-center gap-2.5 rounded border border-[#34D399]/25 bg-[#34D399]/5 px-3 py-3 text-xs text-[#34D399]">
-            <ShieldCheck className="w-4 h-4 shrink-0" />
+          <div className="flex-1 flex items-center gap-2.5 rounded pb-alert-ok px-3 py-3 text-xs">
+            <ShieldCheck className="w-4 h-4 text-teal-300 shrink-0" />
             <span>
               No crashes or hardware problems found in the last {payload?.lookbackDays ?? 30} days.
             </span>
@@ -256,12 +266,12 @@ export const StabilityScoreCard: React.FC<StabilityScoreCardProps> = ({ payload,
             {summary.scoreDeductions.map((item) => (
               <li
                 key={item.reason}
-                className="flex items-start justify-between gap-2.5 rounded bg-[#070D14]/80 border border-sky-500/10 px-2.5 py-1.5"
+                className="flex items-start justify-between gap-2.5 rounded bg-[#070D14]/80 border border-slate-700/60 px-2.5 py-1.5"
               >
                 <span className="text-slate-300 leading-snug" title={item.reason}>
                   {item.reason}
                 </span>
-                <span className="font-mono text-rose-400 font-bold shrink-0 tabular-nums">
+                <span className="font-mono text-red-400 font-bold shrink-0 tabular-nums">
                   -{item.points} pts
                 </span>
               </li>

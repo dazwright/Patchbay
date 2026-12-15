@@ -32,12 +32,12 @@ function formatDumpTime(iso: string): string {
 export const MinidumpsPanel: React.FC<MinidumpsPanelProps> = ({ minidumps, lookbackDays }) => {
   if (minidumps.length === 0) {
     return (
-      <div className="rounded-lg border border-[#34D399]/25 bg-[#070D14]/70 px-6 py-10 text-center space-y-2">
-        <CheckCircle2 className="w-7 h-7 text-[#34D399] mx-auto" />
-        <div className="text-sm font-semibold text-[#34D399]">
+      <div className="rounded-lg pb-alert-ok px-6 py-10 text-center space-y-2">
+        <CheckCircle2 className="w-7 h-7 text-teal-300 mx-auto" />
+        <div className="text-sm font-semibold text-teal-200">
           No Blue Screen Crash Reports in the Last {lookbackDays} Days
         </div>
-        <p className="text-xs text-slate-400 max-w-md mx-auto">
+        <p className="text-xs text-slate-300 max-w-md mx-auto">
           Windows hasn&apos;t saved any Blue Screen crash files during this period.
         </p>
       </div>
@@ -59,7 +59,7 @@ export const MinidumpsPanel: React.FC<MinidumpsPanelProps> = ({ minidumps, lookb
           <tbody className="divide-y divide-sky-500/10 font-mono">
             {minidumps.map((dump) => (
               <tr key={dump.fullPath} className="hover:bg-sky-500/5 transition-colors">
-                <td className="py-2.5 px-4 font-semibold text-rose-400 whitespace-nowrap">
+                <td className="py-2.5 px-4 font-semibold text-red-300 whitespace-nowrap">
                   <span className="inline-flex items-center gap-1.5">
                     <FileWarning className="w-3.5 h-3.5 shrink-0" />
                     {dump.fileName}

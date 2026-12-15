@@ -14,6 +14,7 @@ import {
   FolderSearch,
   HardDrive,
   RotateCw,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import type { DriveVolume, FolderUsageNode } from '../../types/disk';
@@ -81,10 +82,10 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-            <FolderSearch className="w-4 h-4 text-[#38BDF8]" />
+            <FolderSearch className="w-4 h-4 text-slate-400" />
             <span>Check Folder Sizes</span>
           </div>
-          <span className="inline-flex items-center gap-1 text-[11px] text-[#34D399]">
+          <span className="inline-flex items-center gap-1 text-[11px] text-teal-300">
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>Never deletes or changes files</span>
           </span>
@@ -128,7 +129,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
           <button
             type="submit"
             disabled={isAnalyzingFolder || !pathInput.trim()}
-            className="h-9 px-4 inline-flex items-center gap-1.5 rounded bg-[#38BDF8] hover:bg-sky-300 disabled:bg-slate-800 disabled:text-slate-500 text-[#070D14] text-xs font-semibold transition-colors cursor-pointer"
+            className="h-9 px-4 inline-flex items-center gap-1.5 rounded pb-btn-positive text-xs cursor-pointer"
           >
             {isAnalyzingFolder ? (
               <RotateCw className="w-3.5 h-3.5 animate-spin" />
@@ -151,9 +152,9 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
                   type="button"
                   disabled={isAnalyzingFolder}
                   onClick={() => handleQuickAnalyze(root)}
-                  className="h-7 px-2.5 inline-flex items-center gap-1.5 rounded border border-sky-500/20 bg-[#0B1624] hover:border-[#38BDF8] text-[11px] font-mono text-slate-300 hover:text-[#38BDF8] transition-colors cursor-pointer disabled:opacity-50"
+                  className="h-7 px-2.5 inline-flex items-center gap-1.5 rounded pb-btn-secondary text-[11px] font-mono cursor-pointer"
                 >
-                  <HardDrive className="w-3 h-3 text-[#38BDF8]" />
+                  <HardDrive className="w-3 h-3 text-slate-400" />
                   <span>
                     {root} ({vol.label})
                   </span>
@@ -168,9 +169,9 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
       {isAnalyzingFolder && (
         <div
           role="status"
-          className="rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-3 flex items-center gap-2.5 text-xs text-sky-100"
+          className="rounded-lg pb-alert-info px-4 py-3 flex items-center gap-2.5 text-xs"
         >
-          <RotateCw className="w-4 h-4 text-[#38BDF8] animate-spin shrink-0" />
+          <RotateCw className="w-4 h-4 text-slate-300 animate-spin shrink-0" />
           <span className="font-mono text-[11px] truncate">
             {folderProgressMessage || `Scanning ${analyzingFolderPath || 'folder'}...`}
           </span>
@@ -181,26 +182,26 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
       {folderError && (
         <div
           role="alert"
-          className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center gap-2.5 text-xs text-rose-200"
+          className="rounded-lg pb-alert-critical px-4 py-3 flex items-center gap-2.5 text-xs"
         >
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
           <span>{folderError}</span>
         </div>
       )}
 
       {/* Results Tree */}
       {folderUsage ? (
-        <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/85 overflow-hidden">
-          <div className="px-4 py-3 border-b border-sky-500/15 bg-[#070D14]/70 flex flex-wrap items-center justify-between gap-3">
+        <div className="rounded-lg border border-slate-700/80 bg-[#0B1624]/85 overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-700/60 bg-[#070D14]/70 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 min-w-0">
-              <FolderOpen className="w-4 h-4 text-[#38BDF8] shrink-0" />
+              <FolderOpen className="w-4 h-4 text-slate-300 shrink-0" />
               <span className="font-mono text-xs font-semibold text-white truncate">
                 {folderUsage.path}
               </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
-              <span className="text-[#38BDF8] font-bold">{formatBytes(folderUsage.sizeBytes)}</span>
+              <span className="text-white font-bold">{formatBytes(folderUsage.sizeBytes)}</span>
               <span className="text-slate-400">
                 {folderUsage.fileCount.toLocaleString()} files
               </span>
@@ -210,7 +211,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
                 </span>
               )}
               {folderUsage.skippedCount > 0 && (
-                <span className="text-[#FBBF24]">
+                <span className="text-amber-300">
                   {folderUsage.skippedCount.toLocaleString()} protected or shortcut folders skipped
                 </span>
               )}
@@ -221,9 +222,9 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
           {folderUsage.truncated && (
             <div
               role="status"
-              className="px-4 py-2.5 border-b border-[#FBBF24]/30 bg-[#FBBF24]/10 flex items-start gap-2.5 text-xs text-amber-100"
+              className="px-4 py-2.5 pb-alert-warning flex items-start gap-2.5 text-xs"
             >
-              <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
               <span>
                 <strong>Partial scan:</strong>{' '}
                 {folderUsage.truncatedReason === 'time_limit'
@@ -241,7 +242,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
               No subfolders were found inside <span className="font-mono">{folderUsage.path}</span>.
             </div>
           ) : (
-            <div className="divide-y divide-sky-500/10">
+            <div className="divide-y divide-slate-700/50">
               {children.map((child) => {
                 const sharePct =
                   parentSize > 0
@@ -253,7 +254,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
                   <div key={child.path} className="px-4 py-3 space-y-2 hover:bg-sky-500/5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <Folder className="w-4 h-4 text-[#FBBF24] shrink-0" />
+                        <Folder className="w-4 h-4 text-slate-400 shrink-0" />
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-slate-100 truncate">
                             {child.name}
@@ -279,7 +280,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
                           disabled={isAnalyzingFolder}
                           onClick={() => handleQuickAnalyze(child.path)}
                           aria-label={`Drill into ${child.name}`}
-                          className="h-7 px-2.5 inline-flex items-center gap-1 rounded border border-sky-500/25 bg-[#070D14] hover:border-[#38BDF8] text-[11px] font-semibold text-slate-300 hover:text-[#38BDF8] transition-colors cursor-pointer disabled:opacity-50"
+                          className="h-7 px-2.5 inline-flex items-center gap-1 rounded pb-btn-secondary text-[11px] cursor-pointer"
                         >
                           <span>Open</span>
                           <ChevronRight className="w-3 h-3" />
@@ -290,7 +291,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
                     {/* Proportional usage bar */}
                     <div className="h-1.5 w-full rounded-full bg-[#070D14] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-[#38BDF8]/80"
+                        className="h-full rounded-full bg-slate-400/80"
                         style={{ width: `${sharePct}%` }}
                       />
                     </div>
@@ -303,7 +304,7 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
                             key={sub.path}
                             type="button"
                             onClick={() => handleQuickAnalyze(sub.path)}
-                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-sky-500/15 bg-[#070D14] hover:border-[#38BDF8]/50 text-[11px] font-mono text-slate-300 hover:text-[#38BDF8] transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded pb-btn-secondary text-[11px] font-mono cursor-pointer"
                           >
                             <span className="truncate max-w-[160px]">{sub.name}</span>
                             <span className="text-slate-400 tabular-nums">
@@ -320,8 +321,8 @@ export const FolderUsagePanel: React.FC<FolderUsagePanelProps> = ({
           )}
         </div>
       ) : (
-        <div className="rounded-lg border border-sky-500/20 bg-[#0B1624]/60 px-5 py-8 text-center space-y-2">
-          <FolderSearch className="w-7 h-7 text-[#38BDF8]/70 mx-auto" />
+        <div className="rounded-lg border border-slate-700/70 bg-[#0B1624]/60 px-5 py-8 text-center space-y-2">
+          <FolderSearch className="w-7 h-7 text-slate-500 mx-auto" />
           <p className="text-xs font-semibold text-slate-200">
             Choose a drive or folder above to see what&apos;s taking up the most room
           </p>

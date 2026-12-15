@@ -19,6 +19,7 @@ import {
   History,
   RotateCw,
   Search,
+  ShieldAlert,
   Trash2,
   X,
 } from 'lucide-react';
@@ -169,7 +170,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
         <section className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-4 lg:p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#38BDF8] bg-[#070D14] border border-sky-500/30 px-2.5 py-1 rounded">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-slate-400">
                 <AppWindow className="w-3.5 h-3.5" />
                 <span>Installed Apps</span>
               </div>
@@ -188,7 +189,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowLeftoversModal(true)}
-                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#FBBF24]/50 bg-[#FBBF24]/15 hover:bg-[#FBBF24]/25 text-[#FBBF24] text-xs font-semibold cursor-pointer"
+                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded pb-btn-caution-outline text-xs cursor-pointer"
                 >
                   <FolderX className="w-3.5 h-3.5" />
                   <span>Review {pendingLeftovers.length} Leftovers</span>
@@ -199,7 +200,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
                 type="button"
                 disabled={isScanning || isUninstalling}
                 onClick={() => void runAppScan()}
-                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 disabled:opacity-50 text-[#38BDF8] text-xs font-semibold transition-colors cursor-pointer"
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded pb-btn-action text-xs cursor-pointer"
               >
                 <RotateCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
                 <span>{isScanning ? 'Scanning Apps...' : 'Scan Again'}</span>
@@ -208,44 +209,44 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
               <button
                 type="button"
                 onClick={onJumpToDisk}
-                className="h-9 px-3 inline-flex items-center gap-1.5 rounded border border-sky-500/25 bg-[#070D14] hover:border-[#38BDF8] text-slate-300 hover:text-white text-xs font-medium transition-colors cursor-pointer"
+                className="h-9 px-3 inline-flex items-center gap-1.5 rounded pb-btn-secondary text-xs cursor-pointer"
               >
-                <HardDrive className="w-3.5 h-3.5 text-[#38BDF8]" />
+                <HardDrive className="w-3.5 h-3.5 text-slate-300" />
                 <span>Disk Cleanup</span>
               </button>
             </div>
           </div>
 
-          {/* Compact Telemetry Counters */}
+          {/* Compact Telemetry Counters (consistently non-button readouts) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div className="rounded border border-sky-500/20 bg-[#070D14] px-3 py-2">
+            <div className="rounded border border-slate-700/70 bg-[#070D14] px-3 py-2">
               <div className="text-[10px] font-mono uppercase text-slate-400">Visible Apps</div>
               <div className="font-mono text-base font-bold text-white tabular-nums mt-0.5">
                 {apps.length}
               </div>
             </div>
-            <div className="rounded border border-[#FBBF24]/25 bg-[#070D14] px-3 py-2">
+            <div className="rounded border border-slate-700/70 bg-[#070D14] px-3 py-2">
               <div className="text-[10px] font-mono uppercase text-slate-400">Bloatware / OEM</div>
-              <div className="font-mono text-base font-bold text-[#FBBF24] tabular-nums mt-0.5">
+              <div
+                className={`font-mono text-base font-bold tabular-nums mt-0.5 ${
+                  bloatwareCount > 0 ? 'text-amber-300' : 'text-white'
+                }`}
+              >
                 {bloatwareCount}
               </div>
             </div>
-            <div className="rounded border border-sky-500/20 bg-[#070D14] px-3 py-2">
+            <div className="rounded border border-slate-700/70 bg-[#070D14] px-3 py-2">
               <div className="text-[10px] font-mono uppercase text-slate-400">Reported Size</div>
-              <div className="font-mono text-base font-bold text-[#38BDF8] tabular-nums mt-0.5">
+              <div className="font-mono text-base font-bold text-white tabular-nums mt-0.5">
                 {totalEstimatedBytes > 0 ? formatBytes(totalEstimatedBytes) : '—'}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setSubView('history')}
-              className="rounded border border-[#34D399]/25 bg-[#070D14] hover:border-[#34D399]/60 px-3 py-2 text-left transition-colors cursor-pointer"
-            >
+            <div className="rounded border border-slate-700/70 bg-[#070D14] px-3 py-2">
               <div className="text-[10px] font-mono uppercase text-slate-400">Uninstalled Log</div>
-              <div className="font-mono text-base font-bold text-[#34D399] tabular-nums mt-0.5">
+              <div className="font-mono text-base font-bold text-white tabular-nums mt-0.5">
                 {uninstallHistory.length}
               </div>
-            </button>
+            </div>
           </div>
 
           {/* Sub-View Switcher: Installed Apps vs Uninstall History */}
@@ -286,8 +287,8 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
           <>
             {/* Browser Preview or Partial Scan Warnings */}
             {payload?.warnings && payload.warnings.length > 0 && (
-              <div className="rounded-lg border border-[#FBBF24]/30 bg-[#FBBF24]/10 px-4 py-2.5 text-xs text-amber-100 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
+              <div role="status" className="rounded-lg pb-alert-warning px-4 py-2.5 text-xs flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
                   {payload.warnings.map((w, i) => (
                     <p key={i}>{w}</p>
@@ -316,14 +317,12 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
                   role="switch"
                   aria-checked={includeSystemApps}
                   onClick={() => setIncludeSystemApps(!includeSystemApps)}
-                  className={`h-9 px-3 rounded border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    includeSystemApps
-                      ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
-                      : 'border-sky-500/25 bg-[#070D14] text-slate-300 hover:border-sky-400/50'
+                  className={`h-9 px-3 rounded text-xs inline-flex items-center gap-1.5 cursor-pointer ${
+                    includeSystemApps ? 'pb-btn-caution-outline' : 'pb-btn-secondary'
                   }`}
                 >
                   {includeSystemApps ? (
-                    <Eye className="w-3.5 h-3.5 text-rose-400" />
+                    <Eye className="w-3.5 h-3.5" />
                   ) : (
                     <EyeOff className="w-3.5 h-3.5 text-slate-400" />
                   )}
@@ -354,10 +353,10 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
 
             {/* Sticky Batch Queue Bar with Removable Queued App Chips */}
             {queuedApps.length > 0 && (
-              <section className="rounded-lg border border-[#38BDF8]/45 bg-[#0B1624] px-4 py-3 space-y-2.5">
+              <section className="rounded-lg border border-slate-600/80 bg-[#0B1624] px-4 py-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs text-slate-200">
-                    <strong className="text-[#38BDF8] font-mono tabular-nums">
+                    <strong className="text-white font-mono tabular-nums">
                       {queuedApps.length}
                     </strong>{' '}
                     {queuedApps.length === 1 ? 'app queued' : 'apps queued'} for sequential
@@ -368,7 +367,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
                     <button
                       type="button"
                       onClick={clearQueue}
-                      className="h-8 px-3 rounded border border-sky-500/25 bg-[#070D14] text-slate-300 hover:text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                      className="h-8 px-3 rounded pb-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                       <span>Clear Queue</span>
@@ -377,7 +376,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
                       type="button"
                       disabled={isUninstalling}
                       onClick={handleOpenConfirmForQueue}
-                      className="h-8 px-3.5 rounded bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-8 px-3.5 rounded pb-btn-danger text-xs inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Uninstall {queuedApps.length} Queued</span>
@@ -392,7 +391,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
                       type="button"
                       onClick={() => toggleQueueApp(qa.id)}
                       title={`Remove ${qa.name} from uninstall queue`}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#070D14] border border-sky-500/30 hover:border-rose-400/50 text-[11px] text-slate-200 hover:text-rose-200 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded pb-btn-secondary text-[11px] cursor-pointer"
                     >
                       <span className="truncate max-w-[180px]">{qa.name}</span>
                       <X className="w-3 h-3 shrink-0" />
@@ -404,26 +403,26 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = ({
 
             {/* Loading, Error, or Live Table */}
             {isScanning && !payload ? (
-              <div className="rounded-lg border border-sky-500/25 bg-[#0A131F]/95 p-10 text-center space-y-2.5">
-                <RotateCw className="w-6 h-6 text-[#38BDF8] animate-spin mx-auto" />
+              <div className="rounded-lg border border-slate-700/80 bg-[#0A131F]/95 p-10 text-center space-y-2.5">
+                <RotateCw className="w-6 h-6 text-slate-300 animate-spin mx-auto" />
                 <p className="text-sm font-semibold text-white">Scanning Installed Apps...</p>
                 <p className="text-xs text-slate-400">
                   Reading Windows desktop programs, Microsoft Store packages, and Winget IDs.
                 </p>
               </div>
             ) : scanError && apps.length === 0 ? (
-              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-6 text-center space-y-3">
-                <AlertTriangle className="w-6 h-6 text-rose-400 mx-auto" />
+              <div role="alert" className="rounded-lg pb-alert-critical p-6 text-center space-y-3">
+                <ShieldAlert className="w-6 h-6 text-red-400 mx-auto" />
                 <div className="space-y-1">
                   <p className="text-sm font-semibold text-white">
                     Installed Apps Scan Unavailable
                   </p>
-                  <p className="text-xs text-rose-200 max-w-md mx-auto">{scanError}</p>
+                  <p className="text-xs text-red-200 max-w-md mx-auto">{scanError}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => void runAppScan()}
-                  className="h-8 px-4 rounded bg-[#38BDF8] text-[#070D14] text-xs font-semibold cursor-pointer"
+                  className="h-8 px-4 rounded pb-btn-positive text-xs cursor-pointer"
                 >
                   Try Again
                 </button>
