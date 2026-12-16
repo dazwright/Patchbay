@@ -58,9 +58,9 @@ interface BrowserCookiesPanelProps {
   onSetSortBy: (sort: CookieSiteSort) => void;
   onSetCleanupMode: (mode: CookieCleanupMode) => void;
   onToggleSite: (siteId: CookieSiteId) => void;
+  onToggleAllVisibleSites: () => void;
   onSelectAllTrackers: () => void;
   onSelectStaleSites: () => void;
-  onSelectVisibleSites: () => void;
   onClearSelection: () => void;
   onRunDryRun: () => void;
   onRequestCleanup: () => void;
@@ -92,9 +92,9 @@ export const BrowserCookiesPanel: React.FC<BrowserCookiesPanelProps> = ({
   onSetSortBy,
   onSetCleanupMode,
   onToggleSite,
+  onToggleAllVisibleSites,
   onSelectAllTrackers,
   onSelectStaleSites,
-  onSelectVisibleSites,
   onClearSelection,
   onRunDryRun,
   onRequestCleanup,
@@ -142,10 +142,14 @@ export const BrowserCookiesPanel: React.FC<BrowserCookiesPanelProps> = ({
   }, [profiles]);
 
   const visibleSites = filteredSites.slice(0, visibleLimit);
-  const closedVisibleCount = useMemo(
-    () => filteredSites.filter((s) => !s.isBrowserRunning).length,
-    [filteredSites]
+  const selectedVisibleCount = useMemo(
+    () => filteredSites.reduce((sum, s) => sum + (selectedSet.has(s.id) ? 1 : 0), 0),
+    [filteredSites, selectedSet]
   );
+  const allVisibleSelected =
+    filteredSites.length > 0 && selectedVisibleCount === filteredSites.length;
+  const someVisibleSelected =
+    selectedVisibleCount > 0 && selectedVisibleCount < filteredSites.length;
 
   const toggleExpand = (siteId: CookieSiteId) => {
     setExpandedSiteIds((prev) => ({ ...prev, [siteId]: !prev[siteId] }));
@@ -243,14 +247,6 @@ export const BrowserCookiesPanel: React.FC<BrowserCookiesPanelProps> = ({
             </button>
             <button
               type="button"
-              disabled={busy || closedVisibleCount === 0}
-              onClick={onSelectVisibleSites}
-              className="h-8 px-3 rounded pb-btn-secondary text-xs cursor-pointer"
-            >
-              Select Visible ({closedVisibleCount})
-            </button>
-            <button
-              type="button"
               disabled={busy || selectedSiteIds.length === 0}
               onClick={onClearSelection}
               className="h-8 px-3 rounded pb-btn-secondary text-xs cursor-pointer"
@@ -333,7 +329,31 @@ export const BrowserCookiesPanel: React.FC<BrowserCookiesPanelProps> = ({
           </p>
         </div>
       ) : (
-        <div className="divide-y divide-sky-500/10">
+        <div>
+          {/* Column Header Row with Select All Checkbox aligned over row checkboxes */}
+          <div className="px-5 py-2.5 border-b border-sky-500/20 bg-[#070D14]/85 flex items-center justify-between gap-3 text-[11px] font-mono uppercase tracking-wider text-slate-400 select-none">
+            <label className="inline-flex items-center gap-3 cursor-pointer hover:text-slate-200 transition-colors">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                ref={(el) => {
+                  if (el) el.indeterminate = someVisibleSelected;
+                }}
+                disabled={busy}
+                onChange={onToggleAllVisibleSites}
+                aria-label="Select all visible sites"
+                className="w-4 h-4 rounded border-slate-500 bg-[#070D14] text-sky-400 focus:ring-sky-400 cursor-pointer shrink-0"
+              />
+              <span>
+                {allVisibleSelected
+                  ? `Deselect all (${filteredSites.length})`
+                  : `Select all (${filteredSites.length})`}
+              </span>
+            </label>
+            <span className="hidden sm:inline">Cookies</span>
+          </div>
+
+          <div className="divide-y divide-sky-500/10">
           {visibleSites.map((site) => {
             const checked = selectedSet.has(site.id);
             const isExpanded = !!expandedSiteIds[site.id];
@@ -514,6 +534,7 @@ export const BrowserCookiesPanel: React.FC<BrowserCookiesPanelProps> = ({
               </button>
             </div>
           )}
+          </div>
         </div>
       )}
 

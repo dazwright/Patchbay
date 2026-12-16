@@ -280,6 +280,46 @@ describe('CookieCleanerView (Section 05 Per-Site UI)', () => {
     expect(screen.getByRole('button', { name: /Confirm & Remove/i })).toBeDisabled();
   });
 
+  it('toggles all visible site checkboxes via the Select all column header checkbox', async () => {
+    window.electronAPI = createMockElectronApi({
+      scanBrowserCookies: vi.fn().mockResolvedValue(LIVE_SCAN_PAYLOAD),
+    });
+
+    render(<CookieCleanerHarness />);
+
+    await waitFor(() => {
+      expect(screen.getByText('doubleclick.net')).toBeInTheDocument();
+      expect(screen.getByText('github.com')).toBeInTheDocument();
+    });
+
+    const selectAllBox = screen.getByRole('checkbox', { name: /Select all visible sites/i });
+    const dcBox = screen.getByRole('checkbox', { name: /Select doubleclick\.net cookies/i });
+    const ghBox = screen.getByRole('checkbox', { name: /Select github\.com cookies/i });
+
+    expect(selectAllBox).not.toBeChecked();
+
+    // Select all visible sites
+    fireEvent.click(selectAllBox);
+    expect(selectAllBox).toBeChecked();
+    expect(dcBox).toBeChecked();
+    expect(ghBox).toBeChecked();
+
+    // Unchecking one site leaves Select all unchecked (indeterminate)
+    fireEvent.click(ghBox);
+    expect(selectAllBox).not.toBeChecked();
+    expect((selectAllBox as HTMLInputElement).indeterminate).toBe(true);
+
+    // Clicking Select all again selects all, then clicking once more deselects all
+    fireEvent.click(selectAllBox);
+    expect(selectAllBox).toBeChecked();
+    expect(ghBox).toBeChecked();
+
+    fireEvent.click(selectAllBox);
+    expect(selectAllBox).not.toBeChecked();
+    expect(dcBox).not.toBeChecked();
+    expect(ghBox).not.toBeChecked();
+  });
+
   it('renders an honest locked-browser empty state when running browsers block SQLite reads', async () => {
     window.electronAPI = createMockElectronApi({
       scanBrowserCookies: vi.fn().mockResolvedValue({

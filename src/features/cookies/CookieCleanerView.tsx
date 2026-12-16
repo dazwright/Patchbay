@@ -67,9 +67,9 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
     setCleanupMode,
     runCookieScan,
     toggleSite,
+    toggleAllVisibleSites,
     selectAllTrackers,
     selectStaleSites,
-    selectVisibleSites,
     clearSelection,
     runDryRun,
     executeCleanup,
@@ -290,9 +290,9 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
           onSetSortBy={setSortBy}
           onSetCleanupMode={setCleanupMode}
           onToggleSite={toggleSite}
+          onToggleAllVisibleSites={toggleAllVisibleSites}
           onSelectAllTrackers={selectAllTrackers}
           onSelectStaleSites={selectStaleSites}
-          onSelectVisibleSites={selectVisibleSites}
           onClearSelection={clearSelection}
           onRunDryRun={() => void runDryRun()}
           onRequestCleanup={() => setConfirmOpen(true)}

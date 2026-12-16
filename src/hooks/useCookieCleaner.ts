@@ -60,6 +60,7 @@ export interface CookieCleanerController {
   setCleanupMode: (mode: CookieCleanupMode) => void;
   runCookieScan: () => Promise<CookieScanPayload | null>;
   toggleSite: (siteId: CookieSiteId) => void;
+  toggleAllVisibleSites: () => void;
   selectAllTrackers: () => void;
   selectStaleSites: () => void;
   selectVisibleSites: () => void;
@@ -181,6 +182,24 @@ export function useCookieCleaner(
       prev.includes(siteId) ? prev.filter((id) => id !== siteId) : [...prev, siteId]
     );
   }, []);
+
+  /** Toggles all currently filtered/visible sites on or off cleanly. */
+  const toggleAllVisibleSites = useCallback(() => {
+    if (filteredSites.length === 0) return;
+    const visibleIds = filteredSites.map((s) => s.id);
+    const visibleSet = new Set(visibleIds);
+    setLastDryRunResult(null);
+    setSelectedSiteIds((prev) => {
+      const prevSet = new Set(prev);
+      const allSelected = visibleIds.every((id) => prevSet.has(id));
+      if (allSelected) {
+        return prev.filter((id) => !visibleSet.has(id));
+      }
+      const merged = new Set(prev);
+      for (const id of visibleIds) merged.add(id);
+      return Array.from(merged);
+    });
+  }, [filteredSites]);
 
   /** Selects all known ad/tracking domains in closed browsers. */
   const selectAllTrackers = useCallback(() => {
@@ -361,6 +380,7 @@ export function useCookieCleaner(
     setCleanupMode,
     runCookieScan,
     toggleSite,
+    toggleAllVisibleSites,
     selectAllTrackers,
     selectStaleSites,
     selectVisibleSites,
