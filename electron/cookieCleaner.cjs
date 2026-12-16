@@ -1,46 +1,46 @@
 /**
- * @fileoverview Section 5 Core Engine: Browser Cookie Cleaner.
+ * @fileoverview Section 5 Core Engine: Per-Site & Tracking Cookie Cleaner.
  *
- * Implements strictly allowlisted, ID-only, preview-first Windows browser
- * cookie discovery and safe cleanup across major desktop browsers:
- *   - Chromium-based multi-profile browsers: Google Chrome, Microsoft Edge,
- *     Brave, Vivaldi (`%LOCALAPPDATA%\...\User Data\<Profile>\Network\Cookies*`
- *     and legacy `<Profile>\Cookies*`)
- *   - Chromium flat-profile browsers: Opera, Opera GX (`%APPDATA%\Opera Software\...`)
- *   - Gecko/Firefox profiles: Mozilla Firefox
- *     (`%APPDATA%\Mozilla\Firefox\Profiles\<profile>\cookies.sqlite*`)
+ * Inspects real Chromium (`Network\Cookies`, legacy `Cookies`) and Mozilla
+ * Firefox (`cookies.sqlite`) SQLite databases using Node/Electron's built-in
+ * `node:sqlite` (`DatabaseSync`) — zero external native modules or rebuilds.
  *
- * Security & Reliability Guardrails:
- *   1. **ID-only IPC boundary**: The renderer NEVER sends raw filesystem paths.
- *      Every discovered profile receives an opaque `ck_<12-hex>` ID stored
- *      strictly in memory inside `cachedTargetsById`.
- *   2. **Strict filename & root allowlist**: Only exact cookie database files
- *      and their SQLite journal/WAL/SHM companions inside canonical browser
- *      roots can ever be measured or unlinked.
- *   3. **Symlink / NTFS junction rejection**: Every root, profile, `Network`
- *      subdirectory, and target file is verified with `lstatSync` + `realpathSync`
- *      containment both at scan time and again immediately before deletion
- *      (TOCTOU defense).
- *   4. **Running-browser protection & honest lock reporting**: Detects live
- *      browser processes (`tasklist.exe /FO CSV /NH`) and refuses to delete
- *      cookie DBs while their browser is running so active SQLite stores are
- *      never partially corrupted. Any residual `EBUSY`/`EPERM`/`EACCES` locks
- *      are reported honestly under `skippedLocked`.
- *   5. **Non-elevated**: Operates strictly inside the current user's AppData
- *      directories with zero UAC elevation required.
+ * Capabilities:
+ *   1. Read-only per-site discovery across Chrome, Edge, Brave, Vivaldi,
+ *      Opera, Opera GX, and Firefox profiles:
+ *        - Extracts domain/host, cookie names, creation age, last accessed
+ *          time, and expiry (NEVER reads or decrypts `value`/`encrypted_value`).
+ *        - Copies each DB (plus `-wal`/`-shm` if present) to an isolated temp
+ *          snapshot before opening read-only so scans never touch live profiles.
+ *        - Classifies known ad/tracking domains & tracking cookies offline via
+ *          `electron/cookieTrackerDb.cjs`, and flags multi-year stale sites
+ *          (untouched for 365+ days).
+ *   2. Surgical, ID-only SQLite row deletion:
+ *        - Every discovered site in a profile gets an opaque `cks_<12-hex>` ID
+ *          cached strictly in memory inside `cachedSitesById`.
+ *        - The renderer NEVER sends file paths, SQL, or raw host strings.
+ *        - Supports `mode: 'all'` (remove all cookies for selected sites) and
+ *          `mode: 'tracking_only'` (remove only flagged tracking cookies while
+ *          preserving login/session cookies on regular sites).
+ *        - Re-verifies path containment, symlinks/NTFS junctions, and running
+ *          browser processes (`tasklist.exe`) immediately before opening any
+ *          SQLite DB read-write, executing deletions in a single parameterized
+ *          transaction per profile.
  *
- * All pure parsing, validation, path-guard, and discovery helpers are exported
- * so `tests/core/cookieCleaner.test.ts` can verify them completely offline.
+ * All pure parsing, timestamp, path-guard, and SQLite helpers are exported so
+ * `tests/core/cookieCleaner.test.ts` can verify them completely offline.
  */
 
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { normalizeComparePath, hasUnsafePathSyntax } = require('./utils.cjs');
+const { classifyDomain, classifyCookieName } = require('./cookieTrackerDb.cjs');
 
 // ---------------------------------------------------------------------------
-// Allowlisted Browser Definitions & Cookie Filenames
+// Allowlisted Browser Definitions & Constants
 // ---------------------------------------------------------------------------
 
 /**
@@ -106,16 +106,8 @@ const BROWSER_DEFINITIONS = [
   },
 ];
 
-const CHROMIUM_COOKIE_FILENAMES = ['Cookies', 'Cookies-journal', 'Cookies-wal', 'Cookies-shm'];
-const CHROMIUM_COOKIE_FILENAME_SET = new Set(CHROMIUM_COOKIE_FILENAMES.map((n) => n.toLowerCase()));
-
-const FIREFOX_COOKIE_FILENAMES = [
-  'cookies.sqlite',
-  'cookies.sqlite-wal',
-  'cookies.sqlite-shm',
-  'cookies.sqlite-journal',
-];
-const FIREFOX_COOKIE_FILENAME_SET = new Set(FIREFOX_COOKIE_FILENAMES.map((n) => n.toLowerCase()));
+const CHROMIUM_DB_FILENAMES = new Set(['cookies']);
+const FIREFOX_DB_FILENAMES = new Set(['cookies.sqlite']);
 
 /** Non-profile infrastructure folders inside a Chromium `User Data` directory. */
 const CHROMIUM_NON_PROFILE_DIRS = new Set([
@@ -155,62 +147,127 @@ const CHROMIUM_NON_PROFILE_DIRS = new Set([
   'zxcvbndata',
 ]);
 
-const RE_SAFE_TARGET_ID = /^ck_[a-f0-9]{12}$/;
+/** Difference in milliseconds between WebKit/Windows epoch (1601-01-01) and Unix epoch (1970-01-01). */
+const WEBKIT_TO_UNIX_EPOCH_MS = 11644473600000;
+const MS_PER_DAY = 86400000;
+const STALE_THRESHOLD_DAYS = 365;
+const MIN_VALID_UNIX_MS = Date.UTC(1995, 0, 1);
+const MAX_VALID_UNIX_MS = Date.UTC(2200, 0, 1);
+
+const RE_SAFE_SITE_ID = /^cks_[a-f0-9]{12}$/;
 const MAX_LOCAL_STATE_BYTES = 5 * 1024 * 1024;
 const MAX_PROFILES_INI_BYTES = 512 * 1024;
-const MAX_TARGET_IDS_PER_REQUEST = 100;
+const MAX_SITE_IDS_PER_REQUEST = 5000;
+const MAX_SAMPLE_COOKIES_PER_SITE = 25;
 
-const LOCKED_ERRNO_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const LOCKED_ERRNO_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'SQLITE_BUSY', 'SQLITE_LOCKED']);
+
+// ---------------------------------------------------------------------------
+// Lazy `node:sqlite` Loader
+// ---------------------------------------------------------------------------
+
+/**
+ * Lazily loads Node/Electron's built-in `node:sqlite` module so unit tests and
+ * main-process handlers get clean diagnostics if ever run on an unsupported runtime.
+ *
+ * @returns {{ DatabaseSync: typeof import('node:sqlite').DatabaseSync } | null}
+ */
+function getSqliteModule() {
+  try {
+    const mod = require('node:sqlite');
+    if (mod && typeof mod.DatabaseSync === 'function') {
+      return mod;
+    }
+  } catch {
+    // Handled cleanly by callers.
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // In-Memory Scan Snapshot & Cleanup Mutex
 // ---------------------------------------------------------------------------
 
 /**
- * In-memory map of opaque target IDs issued by the most recent scan.
+ * In-memory map of opaque site IDs issued by the most recent scan.
  * Never exposed to the renderer; used to resolve ID-only cleanup requests.
  *
  * @type {Map<string, {
- *   target: object,
+ *   record: object,
+ *   dbPath: string,
+ *   engine: 'chromium' | 'chromium_flat' | 'firefox',
  *   browserDef: object,
  *   allowedRootRealPath: string,
  *   allowedFileNames: Set<string>,
- *   filePaths: string[],
+ *   hostKeys: string[],
+ *   trackingCookiePairs: Array<{ hostKey: string, name: string }>,
  * }>}
  */
-const cachedTargetsById = new Map();
+const cachedSitesById = new Map();
 
 /** Sequential execution guard preventing concurrent cookie cleanup mutations. */
 let cleanupInProgress = false;
 
-/** Returns the number of currently cached cookie targets (for testing). */
-function getCachedTargetCount() {
-  return cachedTargetsById.size;
+/** Returns the number of currently cached site targets (for testing). */
+function getCachedSiteCount() {
+  return cachedSitesById.size;
 }
 
-/** Clears the in-memory target snapshot (for testing). */
-function clearCachedTargets() {
-  cachedTargetsById.clear();
+/** Clears the in-memory site snapshot (for testing). */
+function clearCachedSites() {
+  cachedSitesById.clear();
 }
 
 // ---------------------------------------------------------------------------
-// Pure Helpers: IDs, Path Safety & Validation
+// Pure Helpers: IDs, Timestamps, Path Safety & Validation
 // ---------------------------------------------------------------------------
 
 /**
- * Generates a deterministic opaque target identifier for a browser profile.
+ * Generates a deterministic opaque site identifier for a `(browser, profile, domain)` tuple.
  *
  * @param {string} browserId
  * @param {string} profileFolder
+ * @param {string} domain
  * @returns {string}
  */
-function makeCookieTargetId(browserId, profileFolder) {
+function makeCookieSiteId(browserId, profileFolder, domain) {
   const digest = crypto
     .createHash('sha256')
-    .update(`${String(browserId || '').toLowerCase()}:${String(profileFolder || '').toLowerCase()}`)
+    .update(
+      `${String(browserId || '').toLowerCase()}:${String(profileFolder || '').toLowerCase()}:${String(domain || '').toLowerCase()}`
+    )
     .digest('hex')
     .slice(0, 12);
-  return `ck_${digest}`;
+  return `cks_${digest}`;
+}
+
+/**
+ * Converts a Chromium WebKit millisecond timestamp (`Math.floor(webkit_utc / 1000)`)
+ * into valid Unix epoch milliseconds, or `null` when zero/out-of-range.
+ *
+ * @param {unknown} webkitMs
+ * @returns {number | null}
+ */
+function webkitMsToUnixMs(webkitMs) {
+  const n = Number(webkitMs);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const unixMs = Math.trunc(n) - WEBKIT_TO_UNIX_EPOCH_MS;
+  if (unixMs < MIN_VALID_UNIX_MS || unixMs > MAX_VALID_UNIX_MS) return null;
+  return unixMs;
+}
+
+/**
+ * Validates a Unix millisecond timestamp (e.g., Firefox `creationTime / 1000`).
+ *
+ * @param {unknown} rawUnixMs
+ * @returns {number | null}
+ */
+function clampValidUnixMs(rawUnixMs) {
+  const n = Number(rawUnixMs);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const ms = Math.trunc(n);
+  if (ms < MIN_VALID_UNIX_MS || ms > MAX_VALID_UNIX_MS) return null;
+  return ms;
 }
 
 /**
@@ -230,12 +287,6 @@ function isPathStrictlyInsideRoot(rootPath, candidatePath) {
   return normCandidate.startsWith(prefix);
 }
 
-/**
- * Safely returns `lstatSync` metadata for `targetPath`, or `null` if missing/inaccessible.
- *
- * @param {string} targetPath
- * @returns {fs.Stats | null}
- */
 function safeLstat(targetPath) {
   try {
     return fs.lstatSync(targetPath);
@@ -244,12 +295,6 @@ function safeLstat(targetPath) {
   }
 }
 
-/**
- * Safely resolves the canonical real path of `targetPath`, or `null` on failure.
- *
- * @param {string} targetPath
- * @returns {string | null}
- */
 function safeRealpath(targetPath) {
   try {
     return fs.realpathSync(targetPath);
@@ -275,7 +320,7 @@ function resolveSafeBrowserRoot(rootDir) {
 /**
  * Verifies that every intermediate directory between `allowedRootRealPath` and
  * `filePath` is a real directory (no symlinks/reparse points), that `filePath`
- * itself is a regular file with an allowlisted cookie filename, and that its
+ * itself is a regular file with an allowlisted cookie DB filename, and that its
  * canonical `realpath` sits strictly inside `allowedRootRealPath`.
  *
  * @param {string} filePath
@@ -311,7 +356,6 @@ function verifySafeCookieFile(filePath, allowedRootRealPath, allowedFileNames, f
     return { safe: false, reason: 'filename_not_allowlisted' };
   }
 
-  // Verify every ancestor directory down to the allowed root is not a symlink.
   const normRoot = normalizeComparePath(allowedRootRealPath);
   let cursor = path.dirname(path.resolve(filePath));
   let reachedRoot = false;
@@ -360,16 +404,16 @@ function verifySafeCookieFile(filePath, allowedRootRealPath, allowedFileNames, f
 
 /**
  * Sanitizes an incoming `clean-browser-cookies` IPC request so only valid opaque
- * `ck_<12-hex>` target IDs and a boolean `dryRun` flag are accepted.
+ * `cks_<12-hex>` site IDs, allowlisted `mode`, and boolean `dryRun` are accepted.
  *
  * @param {unknown} rawRequest
- * @returns {{ targetIds: string[], dryRun: boolean, rejectedCount: number }}
+ * @returns {{ siteIds: string[], mode: 'all' | 'tracking_only', dryRun: boolean, rejectedCount: number }}
  */
 function sanitizeCookieCleanupRequest(rawRequest) {
   const req = rawRequest && typeof rawRequest === 'object' ? rawRequest : {};
-  const rawIds = Array.isArray(req.targetIds) ? req.targetIds : [];
+  const rawIds = Array.isArray(req.siteIds) ? req.siteIds : [];
   const seen = new Set();
-  const targetIds = [];
+  const siteIds = [];
   let rejectedCount = 0;
 
   for (const rawId of rawIds) {
@@ -378,18 +422,21 @@ function sanitizeCookieCleanupRequest(rawRequest) {
       continue;
     }
     const trimmed = rawId.trim().toLowerCase();
-    if (!RE_SAFE_TARGET_ID.test(trimmed)) {
+    if (!RE_SAFE_SITE_ID.test(trimmed)) {
       rejectedCount++;
       continue;
     }
     if (seen.has(trimmed)) continue;
-    if (targetIds.length >= MAX_TARGET_IDS_PER_REQUEST) break;
+    if (siteIds.length >= MAX_SITE_IDS_PER_REQUEST) break;
     seen.add(trimmed);
-    targetIds.push(trimmed);
+    siteIds.push(trimmed);
   }
 
+  const mode = req.mode === 'tracking_only' ? 'tracking_only' : 'all';
+
   return {
-    targetIds,
+    siteIds,
+    mode,
     dryRun: Boolean(req.dryRun),
     rejectedCount,
   };
@@ -410,11 +457,9 @@ function parseTasklistCsvOutput(stdout) {
   const running = new Set();
   if (typeof stdout !== 'string' || !stdout.trim()) return running;
 
-  const lines = stdout.split(/\r?\n/);
-  for (const line of lines) {
+  for (const line of stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    // Standard CSV row: "chrome.exe","12345","Console","1","123,456 K"
     const match = /^"([^"]+)"\s*,/.exec(trimmed);
     if (match && match[1]) {
       const imageName = match[1].trim().toLowerCase();
@@ -428,7 +473,6 @@ function parseTasklistCsvOutput(stdout) {
 
 /**
  * Detects currently running Windows executable names via `tasklist.exe /FO CSV /NH`.
- * Gracefully degrades on non-Windows platforms or if `tasklist.exe` fails.
  *
  * @param {{ platform?: string }} [opts]
  * @returns {Promise<{ ok: boolean, processes: Set<string>, warning?: string }>}
@@ -464,7 +508,7 @@ function detectRunningProcesses(opts = {}) {
 
 /**
  * Reads Chromium's `Local State` JSON (read-only, size-bounded) to map profile
- * directory names (e.g., `Profile 1`) to human-friendly profile labels.
+ * directory names (`Default`, `Profile 1`) to human-friendly profile labels.
  *
  * @param {string} userDataRealPath
  * @returns {Record<string, string>}
@@ -493,15 +537,14 @@ function readChromiumProfileNames(userDataRealPath) {
       }
     }
   } catch {
-    // Malformed or locked Local State is non-fatal; fall back to folder names.
+    // Non-fatal fallback to folder names.
   }
 
   return names;
 }
 
 /**
- * Parses Firefox `profiles.ini` text to map profile folder basenames to friendly
- * profile names.
+ * Parses Firefox `profiles.ini` text to map profile folder basenames to friendly names.
  *
  * @param {string} iniText
  * @returns {Record<string, string>}
@@ -542,12 +585,6 @@ function parseFirefoxProfilesIni(iniText) {
   return names;
 }
 
-/**
- * Reads Firefox's `profiles.ini` next to the `Profiles` folder when present.
- *
- * @param {string} profilesDirRealPath
- * @returns {Record<string, string>}
- */
 function readFirefoxProfileNames(profilesDirRealPath) {
   const iniPath = path.join(path.dirname(profilesDirRealPath), 'profiles.ini');
   const st = safeLstat(iniPath);
@@ -562,171 +599,499 @@ function readFirefoxProfileNames(profilesDirRealPath) {
 }
 
 // ---------------------------------------------------------------------------
-// Profile & Cookie File Discovery
+// SQLite Read-Only Cookie Extraction & Site Grouping
 // ---------------------------------------------------------------------------
 
 /**
- * Resolves the allowlisted root directory for a browser definition given `env`.
+ * Returns `true` when an error thrown during file copy or SQLite access indicates
+ * the database is locked by a running browser process.
  *
- * @param {typeof BROWSER_DEFINITIONS[number]} browserDef
- * @param {NodeJS.ProcessEnv} [env=process.env]
- * @returns {string | null}
+ * @param {unknown} err
+ * @returns {boolean}
  */
+function isLockError(err) {
+  if (!err || typeof err !== 'object') return false;
+  const code = String(err.code || err.errcode || '');
+  const msg = String(err.message || '');
+  if (LOCKED_ERRNO_CODES.has(code)) return true;
+  return /database is locked|resource busy|EBUSY|EPERM|EACCES|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg);
+}
+
+/**
+ * Reads cookie metadata rows from a verified browser SQLite cookie DB by copying
+ * it (plus any `-wal`/`-shm` companions) to an isolated temp folder first so the
+ * live browser profile is never mutated or locked during scanning.
+ *
+ * Never reads cookie `value` or `encrypted_value` columns.
+ *
+ * @param {string} dbPath
+ * @param {'chromium' | 'chromium_flat' | 'firefox'} engine
+ * @returns {{
+ *   ok: boolean,
+ *   locked: boolean,
+ *   rows: Array<{
+ *     hostKey: string,
+ *     name: string,
+ *     createdAtMs: number | null,
+ *     lastAccessedAtMs: number | null,
+ *     expiresAtMs: number | null,
+ *     isPersistent: boolean,
+ *   }>,
+ *   error?: string,
+ * }}
+ */
+function readCookieRowsFromDb(dbPath, engine) {
+  const sqlite = getSqliteModule();
+  if (!sqlite) {
+    return {
+      ok: false,
+      locked: false,
+      rows: [],
+      error: 'Built-in SQLite reader is unavailable in this runtime.',
+    };
+  }
+
+  let tempDir = null;
+  let db = null;
+  try {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-ck-read-'));
+    const baseName = path.basename(dbPath);
+    const tempDbPath = path.join(tempDir, baseName);
+
+    fs.copyFileSync(dbPath, tempDbPath);
+
+    // Copy optional WAL/SHM companions when present so uncheckpointed Firefox/Chromium cookies are visible.
+    for (const suffix of ['-wal', '-shm']) {
+      const companion = `${dbPath}${suffix}`;
+      const st = safeLstat(companion);
+      if (st && st.isFile() && !st.isSymbolicLink()) {
+        try {
+          fs.copyFileSync(companion, `${tempDbPath}${suffix}`);
+        } catch {
+          // Non-fatal if companion disappeared or cannot be copied.
+        }
+      }
+    }
+
+    db = new sqlite.DatabaseSync(tempDbPath, { readOnly: true });
+
+    if (engine === 'firefox') {
+      const cols = new Set(
+        db
+          .prepare('PRAGMA table_info(moz_cookies)')
+          .all()
+          .map((c) => String(c.name || '').toLowerCase())
+      );
+      if (!cols.has('host') || !cols.has('name')) {
+        return { ok: true, locked: false, rows: [] };
+      }
+
+      const hasCreation = cols.has('creationtime');
+      const hasLastAccessed = cols.has('lastaccessed');
+      const hasExpiry = cols.has('expiry');
+
+      const sql = `
+        SELECT
+          host AS host_key,
+          name,
+          ${hasCreation ? 'CAST(creationTime / 1000 AS INTEGER)' : '0'} AS created_ms,
+          ${hasLastAccessed ? 'CAST(lastAccessed / 1000 AS INTEGER)' : '0'} AS accessed_ms,
+          ${hasExpiry ? 'expiry' : '0'} AS expiry_sec
+        FROM moz_cookies
+      `;
+
+      const rawRows = db.prepare(sql).all();
+      const rows = [];
+      for (const r of rawRows) {
+        const hostKey = typeof r.host_key === 'string' ? r.host_key.trim() : '';
+        const name = typeof r.name === 'string' ? r.name : '';
+        if (!hostKey) continue;
+        const expiresAtMs = Number(r.expiry_sec) > 0 ? clampValidUnixMs(Number(r.expiry_sec) * 1000) : null;
+        rows.push({
+          hostKey,
+          name,
+          createdAtMs: clampValidUnixMs(r.created_ms),
+          lastAccessedAtMs: clampValidUnixMs(r.accessed_ms),
+          expiresAtMs,
+          isPersistent: expiresAtMs !== null,
+        });
+      }
+      return { ok: true, locked: false, rows };
+    }
+
+    // Chromium / Opera
+    const cols = new Set(
+      db
+        .prepare('PRAGMA table_info(cookies)')
+        .all()
+        .map((c) => String(c.name || '').toLowerCase())
+    );
+    if (!cols.has('host_key') || !cols.has('name')) {
+      return { ok: true, locked: false, rows: [] };
+    }
+
+    const hasCreation = cols.has('creation_utc');
+    const hasLastAccess = cols.has('last_access_utc');
+    const hasExpires = cols.has('expires_utc');
+    const hasPersistent = cols.has('is_persistent');
+
+    const sql = `
+      SELECT
+        host_key,
+        name,
+        ${hasCreation ? 'CAST(creation_utc / 1000 AS INTEGER)' : '0'} AS created_webkit_ms,
+        ${hasLastAccess ? 'CAST(last_access_utc / 1000 AS INTEGER)' : '0'} AS accessed_webkit_ms,
+        ${hasExpires ? 'CAST(expires_utc / 1000 AS INTEGER)' : '0'} AS expires_webkit_ms,
+        ${hasPersistent ? 'is_persistent' : '1'} AS is_persistent
+      FROM cookies
+    `;
+
+    const rawRows = db.prepare(sql).all();
+    const rows = [];
+    for (const r of rawRows) {
+      const hostKey = typeof r.host_key === 'string' ? r.host_key.trim() : '';
+      const name = typeof r.name === 'string' ? r.name : '';
+      if (!hostKey) continue;
+      const expiresAtMs = webkitMsToUnixMs(r.expires_webkit_ms);
+      rows.push({
+        hostKey,
+        name,
+        createdAtMs: webkitMsToUnixMs(r.created_webkit_ms),
+        lastAccessedAtMs: webkitMsToUnixMs(r.accessed_webkit_ms),
+        expiresAtMs,
+        isPersistent: Boolean(r.is_persistent) || expiresAtMs !== null,
+      });
+    }
+    return { ok: true, locked: false, rows };
+  } catch (err) {
+    const locked = isLockError(err);
+    return {
+      ok: false,
+      locked,
+      rows: [],
+      error: locked
+        ? 'Cookie database is locked while this browser is running. Close the browser and scan again.'
+        : err instanceof Error
+        ? err.message
+        : 'Could not read browser cookie database.',
+    };
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    if (tempDir) {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+  }
+}
+
+/**
+ * Aggregates raw cookie rows from a single browser profile into normalized
+ * per-site (`CookieSiteRecord`) entries with tracker classification and age metrics.
+ *
+ * @param {Array<{
+ *   hostKey: string,
+ *   name: string,
+ *   createdAtMs: number | null,
+ *   lastAccessedAtMs: number | null,
+ *   expiresAtMs: number | null,
+ *   isPersistent: boolean,
+ * }>} rows
+ * @param {{
+ *   browserDef: typeof BROWSER_DEFINITIONS[number],
+ *   profileFolder: string,
+ *   profileName: string,
+ *   isBrowserRunning: boolean,
+ *   dbPath: string,
+ *   allowedRootRealPath: string,
+ *   allowedFileNames: Set<string>,
+ *   nowMs?: number,
+ * }} ctx
+ */
+function aggregateProfileCookieRows(rows, ctx) {
+  const nowMs = typeof ctx.nowMs === 'number' ? ctx.nowMs : Date.now();
+  const byDomain = new Map();
+
+  for (const row of rows) {
+    const domainInfo = classifyDomain(row.hostKey);
+    const domain = domainInfo.rootDomain;
+    if (!domain) continue;
+
+    let group = byDomain.get(domain);
+    if (!group) {
+      group = {
+        domain,
+        isKnownTrackerDomain: domainInfo.isKnownTracker,
+        trackerLabel: domainInfo.label,
+        hostKeys: new Set(),
+        trackingCookiePairs: new Map(),
+        cookieCount: 0,
+        trackerCookieCount: 0,
+        persistentCount: 0,
+        oldestCreatedMs: null,
+        lastAccessedMs: null,
+        longestExpiryMs: null,
+        cookies: [],
+      };
+      byDomain.set(domain, group);
+    }
+
+    if (domainInfo.isKnownTracker && !group.isKnownTrackerDomain) {
+      group.isKnownTrackerDomain = true;
+      group.trackerLabel = domainInfo.label;
+    }
+
+    group.hostKeys.add(row.hostKey);
+    group.cookieCount++;
+    if (row.isPersistent) group.persistentCount++;
+
+    const cookieClass = classifyCookieName(row.name, {
+      isKnownTrackerDomain: group.isKnownTrackerDomain,
+      domainTrackerLabel: group.trackerLabel,
+    });
+    if (cookieClass.isTracker) {
+      group.trackerCookieCount++;
+      const pairKey = `${row.hostKey}\0${row.name}`;
+      if (!group.trackingCookiePairs.has(pairKey)) {
+        group.trackingCookiePairs.set(pairKey, { hostKey: row.hostKey, name: row.name });
+      }
+    }
+
+    if (row.createdAtMs !== null && (group.oldestCreatedMs === null || row.createdAtMs < group.oldestCreatedMs)) {
+      group.oldestCreatedMs = row.createdAtMs;
+    }
+    if (
+      row.lastAccessedAtMs !== null &&
+      (group.lastAccessedMs === null || row.lastAccessedAtMs > group.lastAccessedMs)
+    ) {
+      group.lastAccessedMs = row.lastAccessedAtMs;
+    }
+    if (row.expiresAtMs !== null && (group.longestExpiryMs === null || row.expiresAtMs > group.longestExpiryMs)) {
+      group.longestExpiryMs = row.expiresAtMs;
+    }
+
+    group.cookies.push({
+      name: row.name,
+      hostKey: row.hostKey,
+      ...(row.createdAtMs !== null ? { createdAt: new Date(row.createdAtMs).toISOString() } : {}),
+      ...(row.lastAccessedAtMs !== null
+        ? { lastAccessedAt: new Date(row.lastAccessedAtMs).toISOString() }
+        : {}),
+      ...(row.expiresAtMs !== null ? { expiresAt: new Date(row.expiresAtMs).toISOString() } : {}),
+      isPersistent: row.isPersistent,
+      isTracker: cookieClass.isTracker,
+      ...(cookieClass.reason ? { trackerReason: cookieClass.reason } : {}),
+      _sortCreatedMs: row.createdAtMs ?? nowMs,
+    });
+  }
+
+  const entries = [];
+  for (const group of byDomain.values()) {
+    const oldestCookieAgeDays =
+      group.oldestCreatedMs !== null
+        ? Math.max(0, Math.floor((nowMs - group.oldestCreatedMs) / MS_PER_DAY))
+        : 0;
+    const daysSinceLastAccess =
+      group.lastAccessedMs !== null
+        ? Math.max(0, Math.floor((nowMs - group.lastAccessedMs) / MS_PER_DAY))
+        : null;
+
+    const isStale =
+      daysSinceLastAccess !== null
+        ? daysSinceLastAccess >= STALE_THRESHOLD_DAYS
+        : oldestCookieAgeDays >= STALE_THRESHOLD_DAYS;
+
+    let category = 'site';
+    if (group.isKnownTrackerDomain) {
+      category = 'tracker';
+    } else if (isStale) {
+      category = 'stale';
+    } else if (group.trackerCookieCount > 0) {
+      category = 'has_tracking_cookies';
+    }
+
+    // Prioritize tracker cookies & oldest cookies in the inline sample preview.
+    group.cookies.sort((a, b) => {
+      if (a.isTracker !== b.isTracker) return a.isTracker ? -1 : 1;
+      return a._sortCreatedMs - b._sortCreatedMs;
+    });
+    const sampleCookies = group.cookies
+      .slice(0, MAX_SAMPLE_COOKIES_PER_SITE)
+      .map(({ _sortCreatedMs, ...clean }) => clean);
+
+    const id = makeCookieSiteId(ctx.browserDef.browserId, ctx.profileFolder, group.domain);
+    const hostKeys = Array.from(group.hostKeys).sort();
+
+    const record = {
+      id,
+      domain: group.domain,
+      hostKeys,
+      browserId: ctx.browserDef.browserId,
+      browserName: ctx.browserDef.browserName,
+      engine: ctx.browserDef.engine,
+      profileFolder: ctx.profileFolder,
+      profileName: ctx.profileName,
+      cookieCount: group.cookieCount,
+      trackerCookieCount: group.trackerCookieCount,
+      persistentCount: group.persistentCount,
+      category,
+      isKnownTrackerDomain: group.isKnownTrackerDomain,
+      ...(group.trackerLabel ? { trackerLabel: group.trackerLabel } : {}),
+      isStale,
+      oldestCookieAgeDays,
+      daysSinceLastAccess,
+      ...(group.oldestCreatedMs !== null
+        ? { oldestCreatedAt: new Date(group.oldestCreatedMs).toISOString() }
+        : {}),
+      ...(group.lastAccessedMs !== null
+        ? { lastAccessedAt: new Date(group.lastAccessedMs).toISOString() }
+        : {}),
+      ...(group.longestExpiryMs !== null
+        ? { longestExpiryAt: new Date(group.longestExpiryMs).toISOString() }
+        : {}),
+      isBrowserRunning: ctx.isBrowserRunning,
+      sampleCookies,
+    };
+
+    entries.push({
+      record,
+      dbPath: ctx.dbPath,
+      engine: ctx.browserDef.engine,
+      browserDef: ctx.browserDef,
+      allowedRootRealPath: ctx.allowedRootRealPath,
+      allowedFileNames: ctx.allowedFileNames,
+      hostKeys,
+      trackingCookiePairs: Array.from(group.trackingCookiePairs.values()),
+    });
+  }
+
+  return entries;
+}
+
+// ---------------------------------------------------------------------------
+// Profile DB Discovery
+// ---------------------------------------------------------------------------
+
 function resolveBrowserRootPath(browserDef, env = process.env) {
-  const baseEnv = env && typeof env[browserDef.envRootKey] === 'string' ? env[browserDef.envRootKey].trim() : '';
+  const baseEnv =
+    env && typeof env[browserDef.envRootKey] === 'string' ? env[browserDef.envRootKey].trim() : '';
   if (!baseEnv) return null;
   return path.join(baseEnv, ...browserDef.relativePath);
 }
 
 /**
- * Collects verified allowlisted cookie files inside a single profile directory.
+ * Resolves the primary verified SQLite cookie database file inside `profileDir`.
  *
  * @param {string} profileDir
  * @param {string} allowedRootRealPath
  * @param {'chromium' | 'chromium_flat' | 'firefox'} engine
- * @returns {{ files: Array<{ filePath: string, sizeBytes: number, mtimeMs: number }>, skippedEntries: number }}
+ * @returns {{ dbPath: string, sizeBytes: number } | null}
  */
-function collectProfileCookieFiles(profileDir, allowedRootRealPath, engine) {
-  const files = [];
-  let skippedEntries = 0;
-
+function findProfileCookieDb(profileDir, allowedRootRealPath, engine) {
   if (engine === 'firefox') {
-    for (const fileName of FIREFOX_COOKIE_FILENAMES) {
-      const candidate = path.join(profileDir, fileName);
-      if (!safeLstat(candidate)) continue;
-      const check = verifySafeCookieFile(candidate, allowedRootRealPath, FIREFOX_COOKIE_FILENAME_SET);
-      if (check.safe) {
-        files.push({
-          filePath: candidate,
-          sizeBytes: check.sizeBytes,
-          mtimeMs: check.mtimeMs,
-        });
-      } else {
-        skippedEntries++;
-      }
-    }
-    return { files, skippedEntries };
+    const candidate = path.join(profileDir, 'cookies.sqlite');
+    const check = verifySafeCookieFile(candidate, allowedRootRealPath, FIREFOX_DB_FILENAMES);
+    return check.safe ? { dbPath: candidate, sizeBytes: check.sizeBytes } : null;
   }
 
-  // Chromium & Chromium flat: check modern `Network\Cookies*` and legacy `Cookies*`.
-  const networkDir = path.join(profileDir, 'Network');
-  const candidateDirs = [networkDir, profileDir];
-
-  for (const dir of candidateDirs) {
-    const dirStat = safeLstat(dir);
-    if (!dirStat) continue;
-    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
-      skippedEntries++;
-      continue;
-    }
-
-    for (const fileName of CHROMIUM_COOKIE_FILENAMES) {
-      const candidate = path.join(dir, fileName);
-      if (!safeLstat(candidate)) continue;
-      const check = verifySafeCookieFile(candidate, allowedRootRealPath, CHROMIUM_COOKIE_FILENAME_SET);
-      if (check.safe) {
-        files.push({
-          filePath: candidate,
-          sizeBytes: check.sizeBytes,
-          mtimeMs: check.mtimeMs,
-        });
-      } else {
-        skippedEntries++;
-      }
+  // Chromium prefers modern `Network\Cookies`, falling back to legacy `Cookies`.
+  const candidates = [path.join(profileDir, 'Network', 'Cookies'), path.join(profileDir, 'Cookies')];
+  for (const candidate of candidates) {
+    const check = verifySafeCookieFile(candidate, allowedRootRealPath, CHROMIUM_DB_FILENAMES);
+    if (check.safe) {
+      return { dbPath: candidate, sizeBytes: check.sizeBytes };
     }
   }
-
-  return { files, skippedEntries };
+  return null;
 }
 
 /**
- * Discovers cookie targets for a single allowlisted browser definition.
- *
- * @param {typeof BROWSER_DEFINITIONS[number]} browserDef
- * @param {{
- *   env?: NodeJS.ProcessEnv,
- *   runningProcesses?: Set<string>,
- * }} [opts]
- * @returns {{
- *   detected: boolean,
- *   entries: Array<{
- *     target: object,
- *     browserDef: object,
- *     allowedRootRealPath: string,
- *     allowedFileNames: Set<string>,
- *     filePaths: string[],
- *   }>,
- *   skippedEntries: number,
- * }}
+ * Discovers profiles & per-site cookies for a single allowlisted browser.
  */
-function discoverBrowserCookieTargets(browserDef, opts = {}) {
+function discoverBrowserSites(browserDef, opts = {}) {
   const env = opts.env || process.env;
   const runningSet = opts.runningProcesses instanceof Set ? opts.runningProcesses : new Set();
+  const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : Date.now();
 
   const rawRoot = resolveBrowserRootPath(browserDef, env);
   const rootRealPath = resolveSafeBrowserRoot(rawRoot);
   if (!rootRealPath) {
-    return { detected: false, entries: [], skippedEntries: 0 };
+    return { profiles: [], siteEntries: [] };
   }
 
-  const runningProcesses = browserDef.processNames.filter((proc) => runningSet.has(proc.toLowerCase()));
+  const runningProcesses = browserDef.processNames.filter((p) => runningSet.has(p.toLowerCase()));
   const isBrowserRunning = runningProcesses.length > 0;
   const allowedFileNames =
-    browserDef.engine === 'firefox' ? FIREFOX_COOKIE_FILENAME_SET : CHROMIUM_COOKIE_FILENAME_SET;
+    browserDef.engine === 'firefox' ? FIREFOX_DB_FILENAMES : CHROMIUM_DB_FILENAMES;
 
-  const entries = [];
-  let skippedEntries = 0;
+  const profiles = [];
+  const siteEntries = [];
 
-  const pushTarget = (profileFolder, profileName, profileDir) => {
-    const { files, skippedEntries: skipped } = collectProfileCookieFiles(
-      profileDir,
-      rootRealPath,
-      browserDef.engine
-    );
-    skippedEntries += skipped;
-    if (files.length === 0) return;
+  const inspectProfile = (profileFolder, profileName, profileDir) => {
+    const found = findProfileCookieDb(profileDir, rootRealPath, browserDef.engine);
+    if (!found) return;
 
-    const sizeBytes = files.reduce((sum, f) => sum + f.sizeBytes, 0);
-    const maxMtimeMs = files.reduce((max, f) => (f.mtimeMs > max ? f.mtimeMs : max), 0);
-    const id = makeCookieTargetId(browserDef.browserId, profileFolder);
+    const readRes = readCookieRowsFromDb(found.dbPath, browserDef.engine);
+    const entries = readRes.ok
+      ? aggregateProfileCookieRows(readRes.rows, {
+          browserDef,
+          profileFolder,
+          profileName: profileName || profileFolder,
+          isBrowserRunning,
+          dbPath: found.dbPath,
+          allowedRootRealPath: rootRealPath,
+          allowedFileNames,
+          nowMs,
+        })
+      : [];
 
-    const target = {
-      id,
+    let trackerSiteCount = 0;
+    let staleSiteCount = 0;
+    let cookieCount = 0;
+    for (const entry of entries) {
+      siteEntries.push(entry);
+      cookieCount += entry.record.cookieCount;
+      if (entry.record.isKnownTrackerDomain) trackerSiteCount++;
+      if (entry.record.isStale) staleSiteCount++;
+    }
+
+    profiles.push({
       browserId: browserDef.browserId,
       browserName: browserDef.browserName,
       engine: browserDef.engine,
       profileFolder,
       profileName: profileName || profileFolder,
-      sizeBytes,
-      fileCount: files.length,
-      ...(maxMtimeMs > 0 ? { lastModified: new Date(maxMtimeMs).toISOString() } : {}),
-      isBrowserRunning,
+      siteCount: entries.length,
+      cookieCount,
+      trackerSiteCount,
+      staleSiteCount,
+      dbSizeBytes: found.sizeBytes,
+      isRunning: isBrowserRunning,
       runningProcesses,
-      displayPaths: files.map((f) => f.filePath),
-      safetyNote: isBrowserRunning
-        ? `Close ${browserDef.browserName} before clearing cookies. Clearing cookies will sign you out of websites in this profile.`
-        : `Clearing cookies will sign you out of websites in ${browserDef.browserName} (${profileName || profileFolder}). Saved passwords and bookmarks are not touched.`,
-    };
-
-    entries.push({
-      target,
-      browserDef,
-      allowedRootRealPath: rootRealPath,
-      allowedFileNames,
-      filePaths: files.map((f) => f.filePath),
+      isLockedForRead: readRes.locked,
+      ...(readRes.error ? { readError: readRes.error } : {}),
+      displayDbPath: found.dbPath,
     });
   };
 
   if (browserDef.engine === 'chromium_flat') {
-    pushTarget('Default', 'Default Profile', rootRealPath);
-    return { detected: true, entries, skippedEntries };
+    inspectProfile('Default', 'Default Profile', rootRealPath);
+    return { profiles, siteEntries };
   }
 
   let dirEntries;
   try {
     dirEntries = fs.readdirSync(rootRealPath, { withFileTypes: true });
   } catch {
-    return { detected: true, entries: [], skippedEntries: 1 };
+    return { profiles, siteEntries };
   }
 
   const friendlyNames =
@@ -735,40 +1100,33 @@ function discoverBrowserCookieTargets(browserDef, opts = {}) {
       : readChromiumProfileNames(rootRealPath);
 
   for (const dirent of dirEntries) {
-    if (dirent.isSymbolicLink()) {
-      skippedEntries++;
-      continue;
-    }
-    if (!dirent.isDirectory()) continue;
-
+    if (dirent.isSymbolicLink() || !dirent.isDirectory()) continue;
     const folderName = dirent.name;
     const lowerName = folderName.toLowerCase();
-
     if (browserDef.engine === 'chromium' && CHROMIUM_NON_PROFILE_DIRS.has(lowerName)) {
       continue;
     }
-
     const profileDir = path.join(rootRealPath, folderName);
-    const friendly = friendlyNames[lowerName] || folderName;
-    pushTarget(folderName, friendly, profileDir);
+    inspectProfile(folderName, friendlyNames[lowerName] || folderName, profileDir);
   }
 
-  return { detected: true, entries, skippedEntries };
+  return { profiles, siteEntries };
 }
 
 // ---------------------------------------------------------------------------
-// Public IPC Operations: Scan & Safe Cleanup
+// Public IPC Operations: Per-Site Scan & Surgical SQLite Cleanup
 // ---------------------------------------------------------------------------
 
 /**
- * Scans all allowlisted Windows browser locations for cookie databases,
- * checks which browsers are currently running, and caches the opaque target
- * ID snapshot in memory for subsequent ID-only cleanup requests.
+ * Scans all allowlisted Windows browser SQLite cookie databases, extracts
+ * per-site cookie inventories, classifies ad/tracking domains & multi-year
+ * stale sites offline, and caches opaque `cks_*` site IDs in memory.
  *
  * @param {{
  *   env?: NodeJS.ProcessEnv,
  *   platform?: string,
  *   browsers?: typeof BROWSER_DEFINITIONS,
+ *   nowMs?: number,
  *   detectProcesses?: () => Promise<{ ok: boolean, processes: Set<string>, warning?: string }>,
  * }} [opts]
  * @returns {Promise<object>}
@@ -777,7 +1135,25 @@ async function scanBrowserCookies(opts = {}) {
   const startedAt = Date.now();
   const env = opts.env || process.env;
   const browserDefs = Array.isArray(opts.browsers) ? opts.browsers : BROWSER_DEFINITIONS;
+  const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : Date.now();
   const warnings = [];
+
+  const sqlite = getSqliteModule();
+  if (!sqlite) {
+    return {
+      scannedAt: new Date(nowMs).toISOString(),
+      status: 'unavailable',
+      profiles: [],
+      sites: [],
+      totalSites: 0,
+      totalCookies: 0,
+      trackerSiteCount: 0,
+      staleSiteCount: 0,
+      runningBrowsers: [],
+      warnings: ['Built-in SQLite support is unavailable in this runtime.'],
+      error: 'Built-in SQLite support is unavailable in this runtime.',
+    };
+  }
 
   const procResult = opts.detectProcesses
     ? await opts.detectProcesses()
@@ -789,121 +1165,136 @@ async function scanBrowserCookies(opts = {}) {
   const runningProcesses =
     procResult?.processes instanceof Set ? procResult.processes : new Set();
 
-  cachedTargetsById.clear();
+  cachedSitesById.clear();
 
-  const browsers = [];
-  const targets = [];
+  const profiles = [];
+  const sites = [];
   const runningBrowserSet = new Set();
-  let browsersDetected = 0;
-  let skippedEntries = 0;
+  const lockedBrowserNames = new Set();
 
   for (const browserDef of browserDefs) {
-    const result = discoverBrowserCookieTargets(browserDef, { env, runningProcesses });
-    skippedEntries += result.skippedEntries;
-    if (!result.detected) continue;
-    browsersDetected++;
-
-    if (result.entries.length === 0) continue;
-
-    let browserBytes = 0;
-    let browserFiles = 0;
-    let browserRunning = false;
-    let browserRunningProcs = [];
-
-    for (const entry of result.entries) {
-      cachedTargetsById.set(entry.target.id, entry);
-      targets.push(entry.target);
-      browserBytes += entry.target.sizeBytes;
-      browserFiles += entry.target.fileCount;
-      if (entry.target.isBrowserRunning) {
-        browserRunning = true;
-        browserRunningProcs = entry.target.runningProcesses;
-        runningBrowserSet.add(browserDef.browserId);
-      }
-    }
-
-    browsers.push({
-      browserId: browserDef.browserId,
-      browserName: browserDef.browserName,
-      engine: browserDef.engine,
-      profileCount: result.entries.length,
-      totalBytes: browserBytes,
-      totalFiles: browserFiles,
-      isRunning: browserRunning,
-      runningProcesses: browserRunningProcs,
+    const { profiles: bProfiles, siteEntries } = discoverBrowserSites(browserDef, {
+      env,
+      runningProcesses,
+      nowMs,
     });
+    for (const p of bProfiles) {
+      profiles.push(p);
+      if (p.isRunning) runningBrowserSet.add(p.browserId);
+      if (p.isLockedForRead) lockedBrowserNames.add(p.browserName);
+    }
+    for (const entry of siteEntries) {
+      cachedSitesById.set(entry.record.id, entry);
+      sites.push(entry.record);
+    }
   }
 
-  // Stable deterministic ordering: browser display name, then profile name.
-  targets.sort((a, b) => {
-    const byBrowser = a.browserName.localeCompare(b.browserName);
-    if (byBrowser !== 0) return byBrowser;
-    return a.profileName.localeCompare(b.profileName);
+  // Default order: known trackers first, then oldest cookies, then domain A-Z.
+  sites.sort((a, b) => {
+    if (a.isKnownTrackerDomain !== b.isKnownTrackerDomain) {
+      return a.isKnownTrackerDomain ? -1 : 1;
+    }
+    if (b.oldestCookieAgeDays !== a.oldestCookieAgeDays) {
+      return b.oldestCookieAgeDays - a.oldestCookieAgeDays;
+    }
+    return a.domain.localeCompare(b.domain);
   });
 
-  const runningBrowsers = Array.from(runningBrowserSet);
-  if (runningBrowsers.length > 0) {
-    const runningNames = browsers
-      .filter((b) => b.isRunning)
-      .map((b) => b.browserName);
+  if (lockedBrowserNames.size > 0) {
+    const names = Array.from(lockedBrowserNames).sort();
     warnings.push(
-      `${runningNames.join(', ')} ${runningNames.length === 1 ? 'is' : 'are'} currently running. Close ${runningNames.length === 1 ? 'it' : 'them'} before clearing cookies.`
+      `${names.join(', ')} ${names.length === 1 ? 'locks its' : 'lock their'} cookie database while running. Close ${names.length === 1 ? 'it' : 'them'} and click Scan Again to inspect and clean ${names.length === 1 ? 'its' : 'their'} site cookies.`
+    );
+  } else if (runningBrowserSet.size > 0) {
+    const runningNames = Array.from(
+      new Set(profiles.filter((p) => p.isRunning).map((p) => p.browserName))
+    ).sort();
+    warnings.push(
+      `${runningNames.join(', ')} ${runningNames.length === 1 ? 'is' : 'are'} currently running. Close ${runningNames.length === 1 ? 'it' : 'them'} before removing cookies from ${runningNames.length === 1 ? 'that browser' : 'those browsers'}.`
     );
   }
 
-  const totalReclaimableBytes = targets.reduce((sum, t) => sum + t.sizeBytes, 0);
-  const totalFiles = targets.reduce((sum, t) => sum + t.fileCount, 0);
+  const totalCookies = sites.reduce((sum, s) => sum + s.cookieCount, 0);
+  const trackerSiteCount = sites.filter((s) => s.isKnownTrackerDomain).length;
+  const staleSiteCount = sites.filter((s) => s.isStale).length;
+  const profilesLocked = profiles.filter((p) => p.isLockedForRead).length;
+  const profilesRead = profiles.filter((p) => !p.isLockedForRead && !p.readError).length;
 
   return {
-    scannedAt: new Date().toISOString(),
-    status: procResult && procResult.ok === false ? 'partial' : 'ok',
-    browsers,
-    targets,
-    totalReclaimableBytes,
-    totalFiles,
-    runningBrowsers,
+    scannedAt: new Date(nowMs).toISOString(),
+    status: (procResult && procResult.ok === false) || profilesLocked > 0 ? 'partial' : 'ok',
+    profiles,
+    sites,
+    totalSites: sites.length,
+    totalCookies,
+    trackerSiteCount,
+    staleSiteCount,
+    runningBrowsers: Array.from(runningBrowserSet),
     warnings,
     scanStats: {
       durationMs: Math.max(0, Date.now() - startedAt),
       browsersChecked: browserDefs.length,
-      browsersDetected,
-      profilesDetected: targets.length,
-      filesFound: totalFiles,
-      skippedEntries,
+      profilesDetected: profiles.length,
+      profilesRead,
+      profilesLocked,
+      totalSites: sites.length,
+      totalCookies,
+      trackerSites: trackerSiteCount,
+      staleSites: staleSiteCount,
     },
   };
 }
 
 /**
- * Executes a dry-run preview or live deletion of cookie databases for the
- * requested opaque `targetIds`. Re-verifies path safety, symlinks, and running
- * browser processes right before modifying any file.
+ * Surgically deletes cookies for the requested opaque `siteIds` inside their
+ * respective Chromium / Firefox SQLite databases.
+ *
+ * - Never touches other websites' cookies.
+ * - In `mode: 'tracking_only'`, deletes only flagged tracking cookies on regular
+ *   sites (preserving logins) while deleting all cookies on known tracker domains.
+ * - Re-verifies path safety, symlinks, and running processes immediately before
+ *   modifying any database.
  *
  * @param {unknown} rawRequest
  * @param {{
  *   platform?: string,
  *   detectProcesses?: () => Promise<{ ok: boolean, processes: Set<string>, warning?: string }>,
  *   onProgress?: (event: object) => void,
- *   unlinkFile?: (filePath: string) => void,
  * }} [opts]
  * @returns {Promise<object>}
  */
 async function cleanBrowserCookies(rawRequest, opts = {}) {
   const sanitized = sanitizeCookieCleanupRequest(rawRequest);
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : () => {};
-  const unlinkFile = typeof opts.unlinkFile === 'function' ? opts.unlinkFile : (p) => fs.unlinkSync(p);
 
-  if (sanitized.targetIds.length === 0) {
+  if (sanitized.siteIds.length === 0) {
     return {
       success: false,
       dryRun: sanitized.dryRun,
-      totalBytesFreed: 0,
-      totalFilesRemoved: 0,
-      totalSkippedLocked: 0,
+      mode: sanitized.mode,
+      totalSitesCleaned: 0,
+      totalCookiesRemoved: 0,
       totalSkippedRunning: 0,
+      totalSkippedLocked: 0,
       outcomes: [],
-      logs: ['No valid browser cookie targets were selected.'],
+      logs: ['No valid site cookie entries were selected.'],
       error: 'NO_VALID_TARGETS',
+    };
+  }
+
+  const sqlite = getSqliteModule();
+  if (!sqlite) {
+    return {
+      success: false,
+      dryRun: sanitized.dryRun,
+      mode: sanitized.mode,
+      totalSitesCleaned: 0,
+      totalCookiesRemoved: 0,
+      totalSkippedRunning: 0,
+      totalSkippedLocked: 0,
+      outcomes: [],
+      logs: ['Built-in SQLite support is unavailable in this runtime.'],
+      error: 'SQLITE_UNAVAILABLE',
     };
   }
 
@@ -911,10 +1302,11 @@ async function cleanBrowserCookies(rawRequest, opts = {}) {
     return {
       success: false,
       dryRun: sanitized.dryRun,
-      totalBytesFreed: 0,
-      totalFilesRemoved: 0,
-      totalSkippedLocked: 0,
+      mode: sanitized.mode,
+      totalSitesCleaned: 0,
+      totalCookiesRemoved: 0,
       totalSkippedRunning: 0,
+      totalSkippedLocked: 0,
       outcomes: [],
       logs: ['Another cookie cleanup is already in progress.'],
       error: 'CLEANUP_IN_PROGRESS',
@@ -936,78 +1328,116 @@ async function cleanBrowserCookies(rawRequest, opts = {}) {
     const runningProcesses =
       procResult?.processes instanceof Set ? procResult.processes : new Set();
 
-    for (const targetId of sanitized.targetIds) {
-      const cached = cachedTargetsById.get(targetId);
+    // Group selected site entries by DB file path so each SQLite DB opens once.
+    const groupsByDb = new Map();
+    let staleIdCount = 0;
+
+    for (const siteId of sanitized.siteIds) {
+      const cached = cachedSitesById.get(siteId);
       if (!cached) {
-        const msg = 'Target is no longer in the latest scan snapshot. Rescan and try again.';
+        staleIdCount++;
+        continue;
+      }
+      let group = groupsByDb.get(cached.dbPath);
+      if (!group) {
+        group = {
+          dbPath: cached.dbPath,
+          engine: cached.engine,
+          browserDef: cached.browserDef,
+          profileName: cached.record.profileName,
+          allowedRootRealPath: cached.allowedRootRealPath,
+          allowedFileNames: cached.allowedFileNames,
+          entries: [],
+        };
+        groupsByDb.set(cached.dbPath, group);
+      }
+      group.entries.push(cached);
+    }
+
+    if (staleIdCount > 0) {
+      logs.push(
+        `Skipped ${staleIdCount} site ID(s) not present in the latest scan snapshot. Rescan if needed.`
+      );
+    }
+
+    for (const group of groupsByDb.values()) {
+      const label = `${group.browserDef.browserName} (${group.profileName})`;
+      const sitesTargeted = group.entries.length;
+
+      onProgress({
+        type: 'profile',
+        browserId: group.browserDef.browserId,
+        profileName: group.profileName,
+        status: 'running',
+        message: sanitized.dryRun
+          ? `Previewing ${sitesTargeted} site(s) in ${label}...`
+          : `Removing cookies for ${sitesTargeted} site(s) in ${label}...`,
+      });
+
+      // Re-verify symlink / root containment immediately before touching the DB.
+      const pathCheck = verifySafeCookieFile(
+        group.dbPath,
+        group.allowedRootRealPath,
+        group.allowedFileNames
+      );
+      if (!pathCheck.safe) {
+        const msg = `Skipped ${label}: cookie database failed safety verification (${pathCheck.reason}).`;
         outcomes.push({
-          targetId,
-          browserId: 'chrome',
-          browserName: 'Unknown Browser',
-          profileName: targetId,
+          browserId: group.browserDef.browserId,
+          browserName: group.browserDef.browserName,
+          profileName: group.profileName,
           status: 'skipped',
-          bytesFreed: 0,
-          filesRemoved: 0,
-          skippedLocked: 0,
-          skippedRunning: false,
+          sitesTargeted,
+          sitesCleaned: 0,
+          cookiesRemoved: 0,
+          skippedRunningSites: 0,
+          skippedLockedSites: 0,
           message: msg,
         });
-        logs.push(`${targetId}: ${msg}`);
+        logs.push(msg);
         continue;
       }
 
-      const { target, browserDef, allowedRootRealPath, allowedFileNames, filePaths } = cached;
-      const label = `${target.browserName} (${target.profileName})`;
-
-      onProgress({
-        type: 'target',
-        targetId,
-        browserId: target.browserId,
-        status: 'running',
-        message: sanitized.dryRun
-          ? `Previewing cookies for ${label}...`
-          : `Clearing cookies for ${label}...`,
-      });
-
-      // Re-verify every file immediately before preview/deletion (TOCTOU defense).
-      const verifiedFiles = [];
-      let blockedUnsafe = 0;
-      for (const filePath of filePaths) {
-        const check = verifySafeCookieFile(filePath, allowedRootRealPath, allowedFileNames);
-        if (check.safe) {
-          verifiedFiles.push({ filePath, sizeBytes: check.sizeBytes });
-        } else if (check.reason !== 'not_found') {
-          blockedUnsafe++;
-        }
-      }
-
-      const isRunningNow = browserDef.processNames.some((proc) =>
+      const isRunningNow = group.browserDef.processNames.some((proc) =>
         runningProcesses.has(proc.toLowerCase())
       );
 
       if (sanitized.dryRun) {
-        const totalBytes = verifiedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
+        let plannedCookies = 0;
+        let plannedSites = 0;
+        for (const entry of group.entries) {
+          const count =
+            sanitized.mode === 'tracking_only' && !entry.record.isKnownTrackerDomain
+              ? entry.record.trackerCookieCount
+              : entry.record.cookieCount;
+          if (count > 0) {
+            plannedCookies += count;
+            plannedSites++;
+          }
+        }
+
         const msg = isRunningNow
-          ? `Preview: ${verifiedFiles.length} cookie file(s) found, but ${target.browserName} is currently running. Close it before clearing.`
-          : `Preview: ${verifiedFiles.length} cookie file(s) ready to remove.`;
+          ? `Preview: ${plannedCookies} cookie(s) across ${plannedSites} site(s) found, but ${group.browserDef.browserName} is currently running. Close it before clearing.`
+          : `Preview: ${plannedCookies} cookie(s) across ${plannedSites} site(s) ready to remove.`;
+
         const outcome = {
-          targetId,
-          browserId: target.browserId,
-          browserName: target.browserName,
-          profileName: target.profileName,
+          browserId: group.browserDef.browserId,
+          browserName: group.browserDef.browserName,
+          profileName: group.profileName,
           status: isRunningNow ? 'skipped' : 'done',
-          bytesFreed: isRunningNow ? 0 : totalBytes,
-          filesRemoved: isRunningNow ? 0 : verifiedFiles.length,
-          skippedLocked: isRunningNow ? verifiedFiles.length : 0,
-          skippedRunning: isRunningNow,
+          sitesTargeted,
+          sitesCleaned: isRunningNow ? 0 : plannedSites,
+          cookiesRemoved: isRunningNow ? 0 : plannedCookies,
+          skippedRunningSites: isRunningNow ? sitesTargeted : 0,
+          skippedLockedSites: 0,
           message: msg,
         };
         outcomes.push(outcome);
         logs.push(`${label}: ${msg}`);
         onProgress({
-          type: 'target',
-          targetId,
-          browserId: target.browserId,
+          type: 'profile',
+          browserId: group.browserDef.browserId,
+          profileName: group.profileName,
           status: outcome.status,
           message: msg,
         });
@@ -1015,141 +1445,169 @@ async function cleanBrowserCookies(rawRequest, opts = {}) {
       }
 
       if (isRunningNow) {
-        const msg = `Skipped: close ${target.browserName} before clearing its cookies.`;
-        const outcome = {
-          targetId,
-          browserId: target.browserId,
-          browserName: target.browserName,
-          profileName: target.profileName,
-          status: 'skipped',
-          bytesFreed: 0,
-          filesRemoved: 0,
-          skippedLocked: verifiedFiles.length,
-          skippedRunning: true,
-          message: msg,
-        };
-        outcomes.push(outcome);
-        logs.push(`${label}: ${msg}`);
-        onProgress({
-          type: 'target',
-          targetId,
-          browserId: target.browserId,
-          status: 'skipped',
-          message: msg,
-        });
-        continue;
-      }
-
-      if (verifiedFiles.length === 0) {
-        const msg =
-          blockedUnsafe > 0
-            ? 'Skipped unsafe cookie path that failed symlink/root verification.'
-            : 'Cookies were already cleared.';
-        const status = blockedUnsafe > 0 ? 'skipped' : 'done';
+        const msg = `Skipped: close ${group.browserDef.browserName} before removing its site cookies.`;
         outcomes.push({
-          targetId,
-          browserId: target.browserId,
-          browserName: target.browserName,
-          profileName: target.profileName,
-          status,
-          bytesFreed: 0,
-          filesRemoved: 0,
-          skippedLocked: 0,
-          skippedRunning: false,
+          browserId: group.browserDef.browserId,
+          browserName: group.browserDef.browserName,
+          profileName: group.profileName,
+          status: 'skipped',
+          sitesTargeted,
+          sitesCleaned: 0,
+          cookiesRemoved: 0,
+          skippedRunningSites: sitesTargeted,
+          skippedLockedSites: 0,
           message: msg,
         });
         logs.push(`${label}: ${msg}`);
         onProgress({
-          type: 'target',
-          targetId,
-          browserId: target.browserId,
-          status,
+          type: 'profile',
+          browserId: group.browserDef.browserId,
+          profileName: group.profileName,
+          status: 'skipped',
           message: msg,
         });
         continue;
       }
 
-      let bytesFreed = 0;
-      let filesRemoved = 0;
-      let skippedLocked = 0;
-      let failedOther = 0;
+      // Surgical parameterized SQLite DELETE transaction
+      let db = null;
+      let inTx = false;
+      try {
+        db = new sqlite.DatabaseSync(group.dbPath);
+        db.exec('PRAGMA busy_timeout = 3000');
 
-      for (const file of verifiedFiles) {
-        try {
-          unlinkFile(file.filePath);
-          bytesFreed += file.sizeBytes;
-          filesRemoved++;
-        } catch (err) {
-          const code = err && typeof err === 'object' ? err.code : '';
-          if (code === 'ENOENT') {
-            continue;
-          }
-          if (LOCKED_ERRNO_CODES.has(code)) {
-            skippedLocked++;
+        const tableName = group.engine === 'firefox' ? 'moz_cookies' : 'cookies';
+        const hostCol = group.engine === 'firefox' ? 'host' : 'host_key';
+
+        const deleteByHostStmt = db.prepare(`DELETE FROM ${tableName} WHERE ${hostCol} = ?`);
+        const deleteByHostAndNameStmt = db.prepare(
+          `DELETE FROM ${tableName} WHERE ${hostCol} = ? AND name = ?`
+        );
+
+        let cookiesRemoved = 0;
+        let sitesCleaned = 0;
+
+        db.exec('BEGIN IMMEDIATE');
+        inTx = true;
+
+        for (const entry of group.entries) {
+          let siteDeleted = 0;
+          const deleteWholeSite =
+            sanitized.mode === 'all' || entry.record.isKnownTrackerDomain;
+
+          if (deleteWholeSite) {
+            for (const hostKey of entry.hostKeys) {
+              const info = deleteByHostStmt.run(hostKey);
+              siteDeleted += Number(info?.changes) || 0;
+            }
           } else {
-            failedOther++;
+            for (const pair of entry.trackingCookiePairs) {
+              const info = deleteByHostAndNameStmt.run(pair.hostKey, pair.name);
+              siteDeleted += Number(info?.changes) || 0;
+            }
+          }
+
+          if (siteDeleted > 0) {
+            cookiesRemoved += siteDeleted;
+            sitesCleaned++;
+          }
+        }
+
+        db.exec('COMMIT');
+        inTx = false;
+
+        const msg =
+          cookiesRemoved > 0
+            ? `Removed ${cookiesRemoved} cookie(s) across ${sitesCleaned} site(s).`
+            : 'No matching cookies remained in this profile.';
+
+        outcomes.push({
+          browserId: group.browserDef.browserId,
+          browserName: group.browserDef.browserName,
+          profileName: group.profileName,
+          status: 'done',
+          sitesTargeted,
+          sitesCleaned,
+          cookiesRemoved,
+          skippedRunningSites: 0,
+          skippedLockedSites: 0,
+          message: msg,
+        });
+        logs.push(`${label}: ${msg}`);
+        onProgress({
+          type: 'profile',
+          browserId: group.browserDef.browserId,
+          profileName: group.profileName,
+          status: 'done',
+          message: msg,
+        });
+      } catch (err) {
+        if (db && inTx) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            // Ignore rollback errors.
+          }
+        }
+        const locked = isLockError(err);
+        const msg = locked
+          ? `Skipped: ${group.browserDef.browserName} cookie database is locked by a running process.`
+          : `Failed to update ${label}: ${err instanceof Error ? err.message : 'SQLite error'}`;
+        outcomes.push({
+          browserId: group.browserDef.browserId,
+          browserName: group.browserDef.browserName,
+          profileName: group.profileName,
+          status: locked ? 'skipped' : 'failed',
+          sitesTargeted,
+          sitesCleaned: 0,
+          cookiesRemoved: 0,
+          skippedRunningSites: 0,
+          skippedLockedSites: locked ? sitesTargeted : 0,
+          message: msg,
+        });
+        logs.push(`${label}: ${msg}`);
+        onProgress({
+          type: 'profile',
+          browserId: group.browserDef.browserId,
+          profileName: group.profileName,
+          status: locked ? 'skipped' : 'failed',
+          message: msg,
+        });
+      } finally {
+        if (db) {
+          try {
+            db.close();
+          } catch {
+            // Ignore close errors.
           }
         }
       }
-
-      let status = 'done';
-      let msg = `Cleared ${filesRemoved} cookie file(s).`;
-      if (filesRemoved > 0 && (skippedLocked > 0 || failedOther > 0)) {
-        status = 'partial';
-        msg = `Cleared ${filesRemoved} cookie file(s); ${skippedLocked} locked by another process.`;
-      } else if (filesRemoved === 0 && skippedLocked > 0) {
-        status = 'skipped';
-        msg = `Skipped ${skippedLocked} locked cookie file(s). Make sure ${target.browserName} and its background processes are closed.`;
-      } else if (filesRemoved === 0 && failedOther > 0) {
-        status = 'failed';
-        msg = `Failed to remove cookie files for ${label}.`;
-      }
-
-      outcomes.push({
-        targetId,
-        browserId: target.browserId,
-        browserName: target.browserName,
-        profileName: target.profileName,
-        status,
-        bytesFreed,
-        filesRemoved,
-        skippedLocked,
-        skippedRunning: false,
-        message: msg,
-      });
-      logs.push(`${label}: ${msg}`);
-      onProgress({
-        type: 'target',
-        targetId,
-        browserId: target.browserId,
-        status,
-        message: msg,
-      });
     }
 
-    const totalBytesFreed = outcomes.reduce((s, o) => s + o.bytesFreed, 0);
-    const totalFilesRemoved = outcomes.reduce((s, o) => s + o.filesRemoved, 0);
-    const totalSkippedLocked = outcomes.reduce((s, o) => s + o.skippedLocked, 0);
-    const totalSkippedRunning = outcomes.filter((o) => o.skippedRunning).length;
+    const totalSitesCleaned = outcomes.reduce((s, o) => s + o.sitesCleaned, 0);
+    const totalCookiesRemoved = outcomes.reduce((s, o) => s + o.cookiesRemoved, 0);
+    const totalSkippedRunning = outcomes.reduce((s, o) => s + o.skippedRunningSites, 0);
+    const totalSkippedLocked = outcomes.reduce((s, o) => s + o.skippedLockedSites, 0);
 
     const anySucceeded = outcomes.some((o) => o.status === 'done' || o.status === 'partial');
     const summaryMsg = sanitized.dryRun
-      ? `Preview complete: ${totalFilesRemoved} cookie file(s) inspected.`
+      ? `Preview complete: ${totalCookiesRemoved} cookie(s) across ${totalSitesCleaned} site(s) ready to remove.`
       : anySucceeded
-      ? `Cleared ${totalFilesRemoved} cookie file(s).`
+      ? `Removed ${totalCookiesRemoved} cookie(s) across ${totalSitesCleaned} site(s).`
       : totalSkippedRunning > 0
-      ? 'Close running browsers before clearing their cookies.'
-      : 'No cookie files were removed.';
+      ? 'Close running browsers before removing their site cookies.'
+      : 'No site cookies were removed.';
 
     onProgress({ type: 'complete', message: summaryMsg });
 
     return {
       success: anySucceeded,
       dryRun: sanitized.dryRun,
-      totalBytesFreed,
-      totalFilesRemoved,
-      totalSkippedLocked,
+      mode: sanitized.mode,
+      totalSitesCleaned,
+      totalCookiesRemoved,
       totalSkippedRunning,
+      totalSkippedLocked,
       outcomes,
       logs,
       ...(anySucceeded
@@ -1170,9 +1628,10 @@ async function cleanBrowserCookies(rawRequest, opts = {}) {
 
 module.exports = {
   BROWSER_DEFINITIONS,
-  CHROMIUM_COOKIE_FILENAMES,
-  FIREFOX_COOKIE_FILENAMES,
-  makeCookieTargetId,
+  STALE_THRESHOLD_DAYS,
+  makeCookieSiteId,
+  webkitMsToUnixMs,
+  clampValidUnixMs,
   isPathStrictlyInsideRoot,
   resolveSafeBrowserRoot,
   verifySafeCookieFile,
@@ -1183,9 +1642,10 @@ module.exports = {
   parseFirefoxProfilesIni,
   readFirefoxProfileNames,
   resolveBrowserRootPath,
-  discoverBrowserCookieTargets,
+  readCookieRowsFromDb,
+  aggregateProfileCookieRows,
   scanBrowserCookies,
   cleanBrowserCookies,
-  getCachedTargetCount,
-  clearCachedTargets,
+  getCachedSiteCount,
+  clearCachedSites,
 };

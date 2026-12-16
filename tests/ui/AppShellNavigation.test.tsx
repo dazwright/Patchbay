@@ -110,10 +110,12 @@ describe('PatchBay 5-section shell navigation', () => {
     const scanBrowserCookies = vi.fn().mockResolvedValue({
       scannedAt: '2026-12-16T15:50:00.000Z',
       status: 'ok',
-      browsers: [],
-      targets: [],
-      totalReclaimableBytes: 0,
-      totalFiles: 0,
+      profiles: [],
+      sites: [],
+      totalSites: 0,
+      totalCookies: 0,
+      trackerSiteCount: 0,
+      staleSiteCount: 0,
       runningBrowsers: [],
       warnings: [],
     });

@@ -1,7 +1,6 @@
 /**
- * @fileoverview Live progress and post-run feedback banner for browser cookie
- * dry-run previews and live cleanup results, including honest `skippedRunning`
- * and `skippedLocked` reporting.
+ * @fileoverview Live progress and post-run feedback banner for per-site cookie
+ * dry-run previews and surgical SQLite cleanup results.
  */
 
 import React, { useState } from 'react';
@@ -17,7 +16,6 @@ import {
   X,
 } from 'lucide-react';
 import type { CookieCleanupResult, CookieProgressEvent } from '../../types/cookies';
-import { formatBytes } from '../../services/diskCleanerService';
 
 /** Props for {@link CookieResultBanner}. */
 interface CookieResultBannerProps {
@@ -30,8 +28,8 @@ interface CookieResultBannerProps {
 }
 
 /**
- * Status banner rendered above browser cards to show live progress during a
- * dry run or cleanup, followed by a dismissible summary and expandable log.
+ * Status banner showing live progress during dry-run or SQLite cleanup,
+ * followed by a dismissible outcome breakdown and expandable log.
  */
 export const CookieResultBanner: React.FC<CookieResultBannerProps> = ({
   isDryRunning,
@@ -51,8 +49,8 @@ export const CookieResultBanner: React.FC<CookieResultBannerProps> = ({
           <RotateCw className="w-4 h-4 text-slate-300 animate-spin shrink-0" />
           <span>
             {isDryRunning
-              ? 'Checking selected browser cookie files (no files will be modified)...'
-              : 'Clearing selected browser cookie files...'}
+              ? 'Calculating exact site cookie preview (no databases will be modified)...'
+              : 'Removing selected site cookies from browser databases...'}
           </span>
         </div>
         {latest && (
@@ -68,7 +66,7 @@ export const CookieResultBanner: React.FC<CookieResultBannerProps> = ({
   const isPreview = activeResult.dryRun;
   const isSuccess = activeResult.success;
   const blockedOnlyByRunning =
-    !isSuccess && activeResult.totalSkippedRunning > 0 && activeResult.totalFilesRemoved === 0;
+    !isSuccess && activeResult.totalSkippedRunning > 0 && activeResult.totalCookiesRemoved === 0;
 
   const toneClass = isPreview
     ? 'pb-alert-info'
@@ -98,49 +96,54 @@ export const CookieResultBanner: React.FC<CookieResultBannerProps> = ({
                 <>
                   Preview complete:{' '}
                   <span className="font-mono tabular-nums">
-                    {formatBytes(activeResult.totalBytesFreed)}
+                    {activeResult.totalCookiesRemoved.toLocaleString()}
                   </span>{' '}
-                  across {activeResult.totalFilesRemoved.toLocaleString()} cookie{' '}
-                  {activeResult.totalFilesRemoved === 1 ? 'file' : 'files'} ready to remove (no
-                  files changed).
+                  {activeResult.totalCookiesRemoved === 1 ? 'cookie' : 'cookies'} across{' '}
+                  <span className="font-mono tabular-nums">
+                    {activeResult.totalSitesCleaned.toLocaleString()}
+                  </span>{' '}
+                  {activeResult.totalSitesCleaned === 1 ? 'site' : 'sites'} ready to remove (no
+                  databases changed).
                 </>
               ) : isSuccess ? (
                 <>
-                  Cookies cleared: freed{' '}
+                  Cleanup finished: removed{' '}
                   <span className="font-mono tabular-nums">
-                    {formatBytes(activeResult.totalBytesFreed)}
+                    {activeResult.totalCookiesRemoved.toLocaleString()}
                   </span>{' '}
-                  ({activeResult.totalFilesRemoved.toLocaleString()} cookie{' '}
-                  {activeResult.totalFilesRemoved === 1 ? 'file' : 'files'} removed).
+                  {activeResult.totalCookiesRemoved === 1 ? 'cookie' : 'cookies'} across{' '}
+                  <span className="font-mono tabular-nums">
+                    {activeResult.totalSitesCleaned.toLocaleString()}
+                  </span>{' '}
+                  {activeResult.totalSitesCleaned === 1 ? 'site' : 'sites'}.
                 </>
               ) : blockedOnlyByRunning ? (
                 'Selected browsers are currently running. Close them first, then try again.'
               ) : (
                 activeResult.logs[activeResult.logs.length - 1] ||
-                "Couldn't clear cookies for the selected profiles."
+                "Couldn't remove cookies for the selected sites."
               )}
             </div>
 
             {activeResult.totalSkippedRunning > 0 && (
               <div className="text-[11px] opacity-90">
                 <span className="font-mono tabular-nums font-semibold">
-                  {activeResult.totalSkippedRunning}
+                  {activeResult.totalSkippedRunning.toLocaleString()}
                 </span>{' '}
                 {activeResult.totalSkippedRunning === 1
-                  ? 'profile was skipped because its browser is currently open.'
-                  : 'profiles were skipped because their browsers are currently open.'}
+                  ? 'site was skipped because its browser is currently open.'
+                  : 'sites were skipped because their browsers are currently open.'}
               </div>
             )}
 
-            {activeResult.totalSkippedLocked > 0 && activeResult.totalSkippedRunning === 0 && (
+            {activeResult.totalSkippedLocked > 0 && (
               <div className="text-[11px] opacity-90">
                 <span className="font-mono tabular-nums font-semibold">
                   {activeResult.totalSkippedLocked.toLocaleString()}
                 </span>{' '}
-                locked cookie{' '}
                 {activeResult.totalSkippedLocked === 1
-                  ? 'file was safely skipped.'
-                  : 'files were safely skipped.'}
+                  ? 'site was skipped because its browser database was locked.'
+                  : 'sites were skipped because their browser databases were locked.'}
               </div>
             )}
           </div>
@@ -161,7 +164,7 @@ export const CookieResultBanner: React.FC<CookieResultBannerProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-6">
           {activeResult.outcomes.map((o) => (
             <div
-              key={o.targetId}
+              key={`${o.browserId}-${o.profileName}`}
               className="rounded border border-white/10 bg-[#070D14]/60 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
             >
               <span className="truncate text-slate-200">
@@ -169,7 +172,7 @@ export const CookieResultBanner: React.FC<CookieResultBannerProps> = ({
                 {o.message}
               </span>
               <span className="font-mono tabular-nums text-white font-semibold shrink-0">
-                {formatBytes(o.bytesFreed)}
+                {o.cookiesRemoved.toLocaleString()}
               </span>
             </div>
           ))}

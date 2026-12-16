@@ -1,11 +1,12 @@
 /**
- * @fileoverview UI interaction tests for Section 05 (Browser Cookie Cleaner):
- *   - Renders detected browsers, profiles, running/closed status badges, and KPIs
- *   - Keeps checkboxes unchecked by default so active sessions aren't wiped by mistake
- *   - Supports "Select Closed Browsers", per-profile details expansion, dry-run
- *     preview, sign-out confirmation dialog, and confirmed live cleanup
- *   - Honestly surfaces running-browser and locked-file outcomes in the banner
- *   - Handles web preview mode safely (blocking real file deletion)
+ * @fileoverview UI interaction tests for Section 05 (Site & Tracking Cookie Cleaner):
+ *   - Displays individual site domains, tracker badges, multi-year age labels,
+ *     and scanned browser status chips
+ *   - Filters by Ad & Trackers / Old 1+ Year and searches by domain or cookie name
+ *   - Supports "Select All Trackers", inline cookie inspection, dry-run preview,
+ *     confirmation modal (with safe-for-logins vs sign-out messaging & mode toggle),
+ *     and confirmed surgical live cleanup
+ *   - Disables live confirmation button safely in web preview mode
  */
 
 import React from 'react';
@@ -32,77 +33,106 @@ const MOCK_SPECS: SystemSpecs = {
 };
 
 const LIVE_SCAN_PAYLOAD: CookieScanPayload = {
-  scannedAt: '2026-12-16T15:50:00.000Z',
+  scannedAt: '2026-12-16T16:20:00.000Z',
   status: 'ok',
-  browsers: [
+  profiles: [
     {
-      browserId: 'chrome',
-      browserName: 'Google Chrome',
-      engine: 'chromium',
-      profileCount: 1,
-      totalBytes: 512 * 1024,
-      totalFiles: 2,
-      isRunning: true,
-      runningProcesses: ['chrome.exe'],
-    },
-    {
-      browserId: 'firefox',
-      browserName: 'Mozilla Firefox',
-      engine: 'firefox',
-      profileCount: 1,
-      totalBytes: 256 * 1024,
-      totalFiles: 2,
-      isRunning: false,
-      runningProcesses: [],
-    },
-  ],
-  targets: [
-    {
-      id: 'ck_aaaaaaaaaaaa',
-      browserId: 'chrome',
-      browserName: 'Google Chrome',
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
       engine: 'chromium',
       profileFolder: 'Default',
-      profileName: 'Personal',
-      sizeBytes: 512 * 1024,
-      fileCount: 2,
-      isBrowserRunning: true,
-      runningProcesses: ['chrome.exe'],
-      displayPaths: [
-        'C:\\Users\\Alice\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Network\\Cookies',
-      ],
-      safetyNote:
-        'Close Google Chrome before clearing cookies. Clearing cookies will sign you out of websites in this profile.',
-    },
-    {
-      id: 'ck_bbbbbbbbbbbb',
-      browserId: 'firefox',
-      browserName: 'Mozilla Firefox',
-      engine: 'firefox',
-      profileFolder: 'abc123.default-release',
-      profileName: 'Main Firefox',
-      sizeBytes: 256 * 1024,
-      fileCount: 2,
-      isBrowserRunning: false,
+      profileName: 'Profile 1',
+      siteCount: 2,
+      cookieCount: 8,
+      trackerSiteCount: 1,
+      staleSiteCount: 1,
+      dbSizeBytes: 256 * 1024,
+      isRunning: false,
       runningProcesses: [],
-      displayPaths: [
-        'C:\\Users\\Alice\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\abc123.default-release\\cookies.sqlite',
-      ],
-      safetyNote:
-        'Clearing cookies will sign you out of websites in Mozilla Firefox (Main Firefox). Saved passwords and bookmarks are not touched.',
+      isLockedForRead: false,
+      displayDbPath: 'C:\\Users\\Alice\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Network\\Cookies',
     },
   ],
-  totalReclaimableBytes: 768 * 1024,
-  totalFiles: 4,
-  runningBrowsers: ['chrome'],
-  warnings: ['Google Chrome is currently running. Close it before clearing cookies.'],
+  sites: [
+    {
+      id: 'cks_aaaaaaaaaaaa',
+      domain: 'doubleclick.net',
+      hostKeys: ['.doubleclick.net'],
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+      engine: 'chromium',
+      profileFolder: 'Default',
+      profileName: 'Profile 1',
+      cookieCount: 5,
+      trackerCookieCount: 5,
+      persistentCount: 5,
+      category: 'tracker',
+      isKnownTrackerDomain: true,
+      trackerLabel: 'Google DoubleClick ad network',
+      isStale: true,
+      oldestCookieAgeDays: 1120,
+      daysSinceLastAccess: 420,
+      oldestCreatedAt: '2023-11-22T00:00:00.000Z',
+      lastAccessedAt: '2025-10-22T00:00:00.000Z',
+      isBrowserRunning: false,
+      sampleCookies: [
+        {
+          name: 'IDE',
+          hostKey: '.doubleclick.net',
+          createdAt: '2023-11-22T00:00:00.000Z',
+          isPersistent: true,
+          isTracker: true,
+          trackerReason: 'DoubleClick advertising ID',
+        },
+      ],
+    },
+    {
+      id: 'cks_bbbbbbbbbbbb',
+      domain: 'github.com',
+      hostKeys: ['.github.com'],
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+      engine: 'chromium',
+      profileFolder: 'Default',
+      profileName: 'Profile 1',
+      cookieCount: 3,
+      trackerCookieCount: 0,
+      persistentCount: 2,
+      category: 'site',
+      isKnownTrackerDomain: false,
+      isStale: false,
+      oldestCookieAgeDays: 45,
+      daysSinceLastAccess: 1,
+      oldestCreatedAt: '2026-11-01T00:00:00.000Z',
+      lastAccessedAt: '2026-12-15T00:00:00.000Z',
+      isBrowserRunning: false,
+      sampleCookies: [
+        {
+          name: 'logged_in',
+          hostKey: '.github.com',
+          createdAt: '2026-11-01T00:00:00.000Z',
+          isPersistent: true,
+          isTracker: false,
+        },
+      ],
+    },
+  ],
+  totalSites: 2,
+  totalCookies: 8,
+  trackerSiteCount: 1,
+  staleSiteCount: 1,
+  runningBrowsers: [],
+  warnings: [],
   scanStats: {
-    durationMs: 35,
+    durationMs: 28,
     browsersChecked: 7,
-    browsersDetected: 2,
-    profilesDetected: 2,
-    filesFound: 4,
-    skippedEntries: 0,
+    profilesDetected: 1,
+    profilesRead: 1,
+    profilesLocked: 0,
+    totalSites: 2,
+    totalCookies: 8,
+    trackerSites: 1,
+    staleSites: 1,
   },
 };
 
@@ -117,60 +147,62 @@ function CookieCleanerHarness({ onJumpToUpdates = () => {} }: { onJumpToUpdates?
   );
 }
 
-describe('CookieCleanerView (Section 05 UI)', () => {
+describe('CookieCleanerView (Section 05 Per-Site UI)', () => {
   beforeEach(() => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  it('renders browsers, keeps checkboxes unchecked by default, previews dry run, and confirms live cleanup', async () => {
+  it('lists individual sites, supports Select All Trackers, inspects cookies, previews dry run, and removes trackers surgically', async () => {
     const scanBrowserCookies = vi.fn().mockResolvedValue(LIVE_SCAN_PAYLOAD);
     const cleanBrowserCookies = vi
       .fn()
       .mockResolvedValueOnce({
         success: true,
         dryRun: true,
-        totalBytesFreed: 256 * 1024,
-        totalFilesRemoved: 2,
-        totalSkippedLocked: 0,
+        mode: 'all',
+        totalSitesCleaned: 1,
+        totalCookiesRemoved: 5,
         totalSkippedRunning: 0,
+        totalSkippedLocked: 0,
         outcomes: [
           {
-            targetId: 'ck_bbbbbbbbbbbb',
-            browserId: 'firefox',
-            browserName: 'Mozilla Firefox',
-            profileName: 'Main Firefox',
+            browserId: 'edge',
+            browserName: 'Microsoft Edge',
+            profileName: 'Profile 1',
             status: 'done',
-            bytesFreed: 256 * 1024,
-            filesRemoved: 2,
-            skippedLocked: 0,
-            skippedRunning: false,
-            message: 'Preview: 2 cookie file(s) ready to remove.',
+            sitesTargeted: 1,
+            sitesCleaned: 1,
+            cookiesRemoved: 5,
+            skippedRunningSites: 0,
+            skippedLockedSites: 0,
+            message: 'Preview: 5 cookie(s) across 1 site(s) ready to remove.',
           },
         ],
-        logs: ['Mozilla Firefox (Main Firefox): Preview: 2 cookie file(s) ready to remove.'],
+        logs: ['Microsoft Edge (Profile 1): Preview: 5 cookie(s) across 1 site(s) ready to remove.'],
       })
       .mockResolvedValueOnce({
         success: true,
         dryRun: false,
-        totalBytesFreed: 256 * 1024,
-        totalFilesRemoved: 2,
-        totalSkippedLocked: 0,
+        mode: 'all',
+        totalSitesCleaned: 1,
+        totalCookiesRemoved: 5,
         totalSkippedRunning: 0,
+        totalSkippedLocked: 0,
         outcomes: [
           {
-            targetId: 'ck_bbbbbbbbbbbb',
-            browserId: 'firefox',
-            browserName: 'Mozilla Firefox',
-            profileName: 'Main Firefox',
+            browserId: 'edge',
+            browserName: 'Microsoft Edge',
+            profileName: 'Profile 1',
             status: 'done',
-            bytesFreed: 256 * 1024,
-            filesRemoved: 2,
-            skippedLocked: 0,
-            skippedRunning: false,
-            message: 'Cleared 2 cookie file(s).',
+            sitesTargeted: 1,
+            sitesCleaned: 1,
+            cookiesRemoved: 5,
+            skippedRunningSites: 0,
+            skippedLockedSites: 0,
+            message: 'Removed 5 cookie(s) across 1 site(s).',
           },
         ],
-        logs: ['Mozilla Firefox (Main Firefox): Cleared 2 cookie file(s).'],
+        logs: ['Microsoft Edge (Profile 1): Removed 5 cookie(s) across 1 site(s).'],
       });
 
     window.electronAPI = createMockElectronApi({
@@ -181,61 +213,56 @@ describe('CookieCleanerView (Section 05 UI)', () => {
     render(<CookieCleanerHarness />);
 
     await waitFor(() => {
-      expect(screen.getByText('Google Chrome')).toBeInTheDocument();
-      expect(screen.getByText('Mozilla Firefox')).toBeInTheDocument();
+      expect(screen.getByText('doubleclick.net')).toBeInTheDocument();
+      expect(screen.getByText('github.com')).toBeInTheDocument();
     });
 
-    // Running vs closed status indicators
-    expect(screen.getByText(/Running — close to clear/i)).toBeInTheDocument();
-    expect(screen.getByText(/Closed — ready/i)).toBeInTheDocument();
+    expect(screen.getByText('Google DoubleClick ad network')).toBeInTheDocument();
 
-    // Checkboxes default to unchecked so users don't accidentally sign out
-    const chromeBox = screen.getByRole('checkbox', {
-      name: /Select Google Chrome \(Personal\) cookies/i,
+    // Filter to Ad & Trackers hides github.com
+    fireEvent.click(screen.getByRole('button', { name: /Ad & Trackers/i }));
+    expect(screen.getByText('doubleclick.net')).toBeInTheDocument();
+    expect(screen.queryByText('github.com')).not.toBeInTheDocument();
+
+    // Expand individual cookies for doubleclick.net
+    fireEvent.click(screen.getByRole('button', { name: /^Cookies$/i }));
+    expect(screen.getByText('IDE')).toBeInTheDocument();
+    expect(screen.getByText(/DoubleClick advertising ID/i)).toBeInTheDocument();
+
+    // Click "Select All Trackers"
+    fireEvent.click(screen.getByRole('button', { name: /Select All Trackers/i }));
+    const dcCheckbox = screen.getByRole('checkbox', {
+      name: /Select doubleclick\.net cookies/i,
     });
-    const firefoxBox = screen.getByRole('checkbox', {
-      name: /Select Mozilla Firefox \(Main Firefox\) cookies/i,
-    });
-    expect(chromeBox).not.toBeChecked();
-    expect(firefoxBox).not.toBeChecked();
+    expect(dcCheckbox).toBeChecked();
 
-    // "Select Closed Browsers" selects Firefox only
-    fireEvent.click(screen.getByRole('button', { name: /Select Closed Browsers/i }));
-    expect(firefoxBox).toBeChecked();
-    expect(chromeBox).not.toBeChecked();
-
-    // Expand details to inspect display-only cookie path
-    const detailsButtons = screen.getAllByRole('button', { name: /Details/i });
-    fireEvent.click(detailsButtons[1]);
-    expect(screen.getByText(/cookies\.sqlite/i)).toBeInTheDocument();
-
-    // Preview dry run
-    fireEvent.click(screen.getByRole('button', { name: /Preview Cleanup/i }));
+    // Preview Removal (dry run)
+    fireEvent.click(screen.getByRole('button', { name: /Preview Removal/i }));
     await waitFor(() => {
       expect(cleanBrowserCookies).toHaveBeenCalledWith({
-        targetIds: ['ck_bbbbbbbbbbbb'],
+        siteIds: ['cks_aaaaaaaaaaaa'],
+        mode: 'all',
         dryRun: true,
       });
       expect(screen.getByText(/Preview complete:/i)).toBeInTheDocument();
     });
 
-    // Open confirmation dialog and verify explicit sign-out warning
-    fireEvent.click(screen.getByRole('button', { name: /Clear Selected Cookies/i }));
+    // Open confirmation dialog and verify safe-for-logins callout (tracker-only selection)
+    fireEvent.click(screen.getByRole('button', { name: /Remove Selected Cookies/i }));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByText(/You will be signed out of websites:/i)).toBeInTheDocument();
-    expect(screen.getByText(/Passwords & bookmarks are untouched:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Safe for your logins:/i)).toBeInTheDocument();
 
-    // Confirm live cleanup
-    fireEvent.click(screen.getByRole('button', { name: /Confirm & Clear Cookies/i }));
+    // Confirm surgical removal
+    fireEvent.click(screen.getByRole('button', { name: /Confirm & Remove 5 Cookies/i }));
     await waitFor(() => {
       expect(cleanBrowserCookies).toHaveBeenLastCalledWith({
-        targetIds: ['ck_bbbbbbbbbbbb'],
+        siteIds: ['cks_aaaaaaaaaaaa'],
+        mode: 'all',
         dryRun: false,
       });
-      expect(screen.getByText(/Cookies cleared: freed/i)).toBeInTheDocument();
+      expect(screen.getByText(/Cleanup finished: removed/i)).toBeInTheDocument();
     });
 
-    // Auto-rescans after live deletion
     expect(scanBrowserCookies).toHaveBeenCalledTimes(2);
   });
 
@@ -243,34 +270,55 @@ describe('CookieCleanerView (Section 05 UI)', () => {
     render(<CookieCleanerHarness />);
 
     await waitFor(() => {
-      expect(screen.getByText('Microsoft Edge')).toBeInTheDocument();
+      expect(screen.getByText('doubleclick.net')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Select Closed Browsers/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Clear Selected Cookies/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Select All Trackers/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Remove Selected Cookies/i }));
 
     expect(screen.getByText(/web preview mode/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Confirm & Clear Cookies/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Confirm & Remove/i })).toBeDisabled();
   });
 
-  it('renders an honest empty state when no cookie databases exist', async () => {
+  it('renders an honest locked-browser empty state when running browsers block SQLite reads', async () => {
     window.electronAPI = createMockElectronApi({
       scanBrowserCookies: vi.fn().mockResolvedValue({
-        scannedAt: '2026-12-16T15:50:00.000Z',
-        status: 'ok',
-        browsers: [],
-        targets: [],
-        totalReclaimableBytes: 0,
-        totalFiles: 0,
-        runningBrowsers: [],
-        warnings: [],
+        scannedAt: '2026-12-16T16:20:00.000Z',
+        status: 'partial',
+        profiles: [
+          {
+            browserId: 'chrome',
+            browserName: 'Google Chrome',
+            engine: 'chromium',
+            profileFolder: 'Default',
+            profileName: 'Personal',
+            siteCount: 0,
+            cookieCount: 0,
+            trackerSiteCount: 0,
+            staleSiteCount: 0,
+            dbSizeBytes: 512 * 1024,
+            isRunning: true,
+            runningProcesses: ['chrome.exe'],
+            isLockedForRead: true,
+            readError: 'Cookie database is locked while this browser is running.',
+            displayDbPath: 'C:\\Users\\Alice\\Cookies',
+          },
+        ],
+        sites: [],
+        totalSites: 0,
+        totalCookies: 0,
+        trackerSiteCount: 0,
+        staleSiteCount: 0,
+        runningBrowsers: ['chrome'],
+        warnings: ['Google Chrome locks its cookie database while running.'],
       }),
     });
 
     render(<CookieCleanerHarness />);
 
     await waitFor(() => {
-      expect(screen.getByText(/No browser cookie databases found/i)).toBeInTheDocument();
+      expect(screen.getByText(/No readable site cookies found/i)).toBeInTheDocument();
+      expect(screen.getByText(/Locked — close to scan/i)).toBeInTheDocument();
     });
   });
 });

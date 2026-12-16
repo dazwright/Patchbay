@@ -115,8 +115,12 @@ export default function App() {
         installedAppCount={installedApps.payload?.totalInstalledCount}
         bloatwareAppCount={installedApps.payload?.bloatwareCount}
         queuedAppNames={installedApps.queuedApps.map((a) => a.name)}
-        cookieProfileCount={cookieCleaner.payload?.targets.length}
-        cookieRunningCount={cookieCleaner.payload?.runningBrowsers.length}
+        cookieProfileCount={
+          cookieCleaner.payload && cookieCleaner.payload.trackerSiteCount > 0
+            ? cookieCleaner.payload.trackerSiteCount
+            : cookieCleaner.payload?.totalSites
+        }
+        cookieRunningCount={cookieCleaner.payload?.trackerSiteCount}
         isScanning={driverUpdates.isScanning}
         isCheckingSdio={driverUpdates.isCheckingSdio}
         isExecuting={driverUpdates.isExecuting}

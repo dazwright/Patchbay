@@ -1,24 +1,31 @@
 /**
- * @fileoverview Stateful React hook encapsulating Section 5 (Browser Cookie
- * Cleaner) scanning, ID-only profile selection, preview-first dry-run
- * verification, and live cookie database cleanup execution.
+ * @fileoverview Stateful React hook encapsulating Section 5 (Site & Tracking
+ * Cookie Cleaner) SQLite discovery, per-site filtering/sorting, smart tracker &
+ * stale-site selection, `all` vs `tracking_only` cleanup mode, preview-first
+ * dry-run verification, and surgical live cookie deletion.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BrowserId,
+  CookieCleanupMode,
   CookieCleanupResult,
   CookieProgressEvent,
   CookieScanPayload,
-  CookieTargetId,
+  CookieSiteId,
+  CookieSiteRecord,
 } from '../types/cookies';
 import {
   buildCookieCleanupRequest,
   computeCookieSelectionSummary,
-  getClosedBrowserTargetIds,
+  filterAndSortCookieSites,
   getPreviewCookieScanPayload,
+  getStaleSiteIds,
+  getTrackerSiteIds,
   runPreviewCookieCleanup,
   type CookieSelectionSummary,
+  type CookieSiteFilter,
+  type CookieSiteSort,
 } from '../services/cookieCleanerService';
 
 /** Options controlling initial hook behavior when mounting the Cookie Cleaner tab. */
@@ -33,17 +40,29 @@ export interface CookieCleanerController {
   payload: CookieScanPayload | null;
   isScanning: boolean;
   scanError: string | null;
-  selectedTargetIds: CookieTargetId[];
+  filter: CookieSiteFilter;
+  browserFilter: BrowserId | 'all';
+  searchQuery: string;
+  sortBy: CookieSiteSort;
+  cleanupMode: CookieCleanupMode;
+  filteredSites: CookieSiteRecord[];
+  selectedSiteIds: CookieSiteId[];
   selectionSummary: CookieSelectionSummary;
   isDryRunning: boolean;
   isCleaning: boolean;
   progressEvents: CookieProgressEvent[];
   lastDryRunResult: CookieCleanupResult | null;
   lastCleanupResult: CookieCleanupResult | null;
+  setFilter: (filter: CookieSiteFilter) => void;
+  setBrowserFilter: (browserId: BrowserId | 'all') => void;
+  setSearchQuery: (query: string) => void;
+  setSortBy: (sort: CookieSiteSort) => void;
+  setCleanupMode: (mode: CookieCleanupMode) => void;
   runCookieScan: () => Promise<CookieScanPayload | null>;
-  toggleTarget: (targetId: CookieTargetId) => void;
-  toggleBrowserTargets: (browserId: BrowserId) => void;
-  selectClosedBrowsers: () => void;
+  toggleSite: (siteId: CookieSiteId) => void;
+  selectAllTrackers: () => void;
+  selectStaleSites: () => void;
+  selectVisibleSites: () => void;
   clearSelection: () => void;
   runDryRun: () => Promise<CookieCleanupResult | null>;
   executeCleanup: () => Promise<CookieCleanupResult | null>;
@@ -51,12 +70,7 @@ export interface CookieCleanerController {
 }
 
 /**
- * Manages the complete Browser Cookie Cleaner workflow:
- *   - Runs non-elevated browser cookie scans across Chromium & Firefox profiles
- *   - Tracks ID-only profile selections (defaults to empty so users never
- *     accidentally sign themselves out of websites)
- *   - Enforces preview-first `runDryRun` before live `executeCleanup`
- *   - Strictly blocks preview/sample data when built for Electron (`__ELECTRON_BUILD__`)
+ * Manages the complete Site & Tracking Cookie Cleaner workflow.
  */
 export function useCookieCleaner(
   options: UseCookieCleanerOptions = {}
@@ -67,8 +81,14 @@ export function useCookieCleaner(
   const [payload, setPayload] = useState<CookieScanPayload | null>(null);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [selectedTargetIds, setSelectedTargetIds] = useState<CookieTargetId[]>([]);
 
+  const [filter, setFilter] = useState<CookieSiteFilter>('all');
+  const [browserFilter, setBrowserFilter] = useState<BrowserId | 'all'>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortBy, setSortBy] = useState<CookieSiteSort>('trackers_first');
+  const [cleanupMode, setCleanupModeState] = useState<CookieCleanupMode>('all');
+
+  const [selectedSiteIds, setSelectedSiteIds] = useState<CookieSiteId[]>([]);
   const [isDryRunning, setIsDryRunning] = useState<boolean>(false);
   const [isCleaning, setIsCleaning] = useState<boolean>(false);
   const [progressEvents, setProgressEvents] = useState<CookieProgressEvent[]>([]);
@@ -77,7 +97,6 @@ export function useCookieCleaner(
 
   const scanSeqRef = useRef(0);
 
-  // Subscribe to streaming main-process cookie cleanup progress events.
   useEffect(() => {
     if (!isElectron || !window.electronAPI?.onCookieProgress) return;
     const unsubscribe = window.electronAPI.onCookieProgress((event) => {
@@ -86,7 +105,12 @@ export function useCookieCleaner(
     return unsubscribe;
   }, [isElectron]);
 
-  /** Scans all allowlisted browser directories for cookie databases and running processes. */
+  const setCleanupMode = useCallback((mode: CookieCleanupMode) => {
+    setLastDryRunResult(null);
+    setCleanupModeState(mode);
+  }, []);
+
+  /** Scans all allowlisted browser SQLite cookie databases for per-site cookie inventories. */
   const runCookieScan = useCallback(async (): Promise<CookieScanPayload | null> => {
     const seq = ++scanSeqRef.current;
     setIsScanning(true);
@@ -100,10 +124,12 @@ export function useCookieCleaner(
         result = {
           scannedAt: new Date().toISOString(),
           status: 'unavailable',
-          browsers: [],
-          targets: [],
-          totalReclaimableBytes: 0,
-          totalFiles: 0,
+          profiles: [],
+          sites: [],
+          totalSites: 0,
+          totalCookies: 0,
+          trackerSiteCount: 0,
+          staleSiteCount: 0,
           runningBrowsers: [],
           warnings: [
             'Desktop bridge unavailable. Restart the PatchBay Windows app to scan browser cookies.',
@@ -117,9 +143,8 @@ export function useCookieCleaner(
 
       if (seq !== scanSeqRef.current) return null;
       setPayload(result);
-      // Preserve still-valid selections across rescans; default remains empty on first scan.
-      const validIds = new Set(result.targets.map((t) => t.id));
-      setSelectedTargetIds((prev) => prev.filter((id) => validIds.has(id)));
+      const validIds = new Set(result.sites.map((s) => s.id));
+      setSelectedSiteIds((prev) => prev.filter((id) => validIds.has(id)));
       setLastDryRunResult(null);
       if (result.error) {
         setScanError(result.error);
@@ -138,57 +163,56 @@ export function useCookieCleaner(
     }
   }, [isElectron]);
 
-  /** Toggles a single browser profile target ID and invalidates any stale dry-run preview. */
-  const toggleTarget = useCallback((targetId: CookieTargetId) => {
+  const filteredSites = useMemo(
+    () =>
+      filterAndSortCookieSites(payload?.sites ?? [], {
+        filter,
+        browserFilter,
+        searchQuery,
+        sortBy,
+      }),
+    [payload, filter, browserFilter, searchQuery, sortBy]
+  );
+
+  /** Toggles a single site ID and invalidates any stale dry-run preview. */
+  const toggleSite = useCallback((siteId: CookieSiteId) => {
     setLastDryRunResult(null);
-    setSelectedTargetIds((prev) =>
-      prev.includes(targetId) ? prev.filter((id) => id !== targetId) : [...prev, targetId]
+    setSelectedSiteIds((prev) =>
+      prev.includes(siteId) ? prev.filter((id) => id !== siteId) : [...prev, siteId]
     );
   }, []);
 
-  /** Selects or deselects all discovered profiles belonging to `browserId`. */
-  const toggleBrowserTargets = useCallback(
-    (browserId: BrowserId) => {
-      if (!payload) return;
-      const browserTargetIds = payload.targets
-        .filter((t) => t.browserId === browserId)
-        .map((t) => t.id);
-      if (browserTargetIds.length === 0) return;
-
-      setLastDryRunResult(null);
-      setSelectedTargetIds((prev) => {
-        const prevSet = new Set(prev);
-        const allSelected = browserTargetIds.every((id) => prevSet.has(id));
-        if (allSelected) {
-          const removeSet = new Set(browserTargetIds);
-          return prev.filter((id) => !removeSet.has(id));
-        }
-        const merged = new Set(prev);
-        for (const id of browserTargetIds) merged.add(id);
-        return Array.from(merged);
-      });
-    },
-    [payload]
-  );
-
-  /** Selects all profiles whose browser is currently closed. */
-  const selectClosedBrowsers = useCallback(() => {
+  /** Selects all known ad/tracking domains in closed browsers. */
+  const selectAllTrackers = useCallback(() => {
     if (!payload) return;
     setLastDryRunResult(null);
-    setSelectedTargetIds(getClosedBrowserTargetIds(payload.targets));
+    setSelectedSiteIds(getTrackerSiteIds(payload.sites));
   }, [payload]);
 
-  /** Clears all selected browser cookie profiles. */
+  /** Selects all stale (1+ year old / unused) sites in closed browsers. */
+  const selectStaleSites = useCallback(() => {
+    if (!payload) return;
+    setLastDryRunResult(null);
+    setSelectedSiteIds(getStaleSiteIds(payload.sites));
+  }, [payload]);
+
+  /** Selects all currently filtered/visible sites in closed browsers. */
+  const selectVisibleSites = useCallback(() => {
+    setLastDryRunResult(null);
+    setSelectedSiteIds(filteredSites.filter((s) => !s.isBrowserRunning).map((s) => s.id));
+  }, [filteredSites]);
+
+  /** Clears all selected sites. */
   const clearSelection = useCallback(() => {
     setLastDryRunResult(null);
-    setSelectedTargetIds([]);
+    setSelectedSiteIds([]);
   }, []);
 
-  /** Computes an exact dry-run preview without modifying any files on disk. */
+  /** Computes an exact dry-run preview without modifying any SQLite databases. */
   const runDryRun = useCallback(async (): Promise<CookieCleanupResult | null> => {
-    if (!payload || selectedTargetIds.length === 0) return null;
-    const request = buildCookieCleanupRequest(payload.targets, selectedTargetIds, true);
-    if (request.targetIds.length === 0) return null;
+    if (!payload || selectedSiteIds.length === 0) return null;
+    const request = buildCookieCleanupRequest(payload.sites, selectedSiteIds, cleanupMode, true);
+    if (request.siteIds.length === 0) return null;
 
     setIsDryRunning(true);
     setProgressEvents([]);
@@ -200,10 +224,11 @@ export function useCookieCleaner(
         result = {
           success: false,
           dryRun: true,
-          totalBytesFreed: 0,
-          totalFilesRemoved: 0,
-          totalSkippedLocked: 0,
+          mode: cleanupMode,
+          totalSitesCleaned: 0,
+          totalCookiesRemoved: 0,
           totalSkippedRunning: 0,
+          totalSkippedLocked: 0,
           outcomes: [],
           logs: ['Desktop bridge unavailable.'],
           error: 'BRIDGE_UNAVAILABLE',
@@ -219,10 +244,11 @@ export function useCookieCleaner(
       const fallback: CookieCleanupResult = {
         success: false,
         dryRun: true,
-        totalBytesFreed: 0,
-        totalFilesRemoved: 0,
-        totalSkippedLocked: 0,
+        mode: cleanupMode,
+        totalSitesCleaned: 0,
+        totalCookiesRemoved: 0,
         totalSkippedRunning: 0,
+        totalSkippedLocked: 0,
         outcomes: [],
         logs: [message],
         error: message,
@@ -232,13 +258,13 @@ export function useCookieCleaner(
     } finally {
       setIsDryRunning(false);
     }
-  }, [isElectron, payload, selectedTargetIds]);
+  }, [cleanupMode, isElectron, payload, selectedSiteIds]);
 
-  /** Executes live cookie deletion for the selected profile IDs and rescans if files were removed. */
+  /** Executes surgical SQLite cookie deletion for selected sites and rescans if rows were removed. */
   const executeCleanup = useCallback(async (): Promise<CookieCleanupResult | null> => {
-    if (!payload || selectedTargetIds.length === 0) return null;
-    const request = buildCookieCleanupRequest(payload.targets, selectedTargetIds, false);
-    if (request.targetIds.length === 0) return null;
+    if (!payload || selectedSiteIds.length === 0) return null;
+    const request = buildCookieCleanupRequest(payload.sites, selectedSiteIds, cleanupMode, false);
+    if (request.siteIds.length === 0) return null;
 
     setIsCleaning(true);
     setProgressEvents([]);
@@ -250,10 +276,11 @@ export function useCookieCleaner(
         result = {
           success: false,
           dryRun: false,
-          totalBytesFreed: 0,
-          totalFilesRemoved: 0,
-          totalSkippedLocked: 0,
+          mode: cleanupMode,
+          totalSitesCleaned: 0,
+          totalCookiesRemoved: 0,
           totalSkippedRunning: 0,
+          totalSkippedLocked: 0,
           outcomes: [],
           logs: ['Desktop bridge unavailable.'],
           error: 'BRIDGE_UNAVAILABLE',
@@ -265,20 +292,21 @@ export function useCookieCleaner(
       setLastCleanupResult(result);
       setLastDryRunResult(null);
 
-      if (result.totalFilesRemoved > 0 && isElectron) {
+      if (result.totalCookiesRemoved > 0 && isElectron) {
         await runCookieScan();
       }
       return result;
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : "Browser cookie cleanup couldn't complete.";
+        err instanceof Error ? err.message : "Site cookie cleanup couldn't complete.";
       const fallback: CookieCleanupResult = {
         success: false,
         dryRun: false,
-        totalBytesFreed: 0,
-        totalFilesRemoved: 0,
-        totalSkippedLocked: 0,
+        mode: cleanupMode,
+        totalSitesCleaned: 0,
+        totalCookiesRemoved: 0,
         totalSkippedRunning: 0,
+        totalSkippedLocked: 0,
         outcomes: [],
         logs: [message],
         error: message,
@@ -288,7 +316,7 @@ export function useCookieCleaner(
     } finally {
       setIsCleaning(false);
     }
-  }, [isElectron, payload, runCookieScan, selectedTargetIds]);
+  }, [cleanupMode, isElectron, payload, runCookieScan, selectedSiteIds]);
 
   const clearCleanupResults = useCallback(() => {
     setLastDryRunResult(null);
@@ -304,8 +332,8 @@ export function useCookieCleaner(
   }, [autoScan, runCookieScan]);
 
   const selectionSummary = useMemo(
-    () => computeCookieSelectionSummary(payload?.targets ?? [], selectedTargetIds),
-    [payload, selectedTargetIds]
+    () => computeCookieSelectionSummary(payload?.sites ?? [], selectedSiteIds, cleanupMode),
+    [payload, selectedSiteIds, cleanupMode]
   );
 
   return {
@@ -313,17 +341,29 @@ export function useCookieCleaner(
     payload,
     isScanning,
     scanError,
-    selectedTargetIds,
+    filter,
+    browserFilter,
+    searchQuery,
+    sortBy,
+    cleanupMode,
+    filteredSites,
+    selectedSiteIds,
     selectionSummary,
     isDryRunning,
     isCleaning,
     progressEvents,
     lastDryRunResult,
     lastCleanupResult,
+    setFilter,
+    setBrowserFilter,
+    setSearchQuery,
+    setSortBy,
+    setCleanupMode,
     runCookieScan,
-    toggleTarget,
-    toggleBrowserTargets,
-    selectClosedBrowsers,
+    toggleSite,
+    selectAllTrackers,
+    selectStaleSites,
+    selectVisibleSites,
     clearSelection,
     runDryRun,
     executeCleanup,

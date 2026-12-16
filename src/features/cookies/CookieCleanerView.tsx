@@ -1,10 +1,10 @@
 /**
- * @fileoverview Section 05 view: Browser Cookie Cleaner.
+ * @fileoverview Section 05 view: Site & Tracking Cookie Cleaner.
  *
- * Displays detected desktop browser profiles (Chrome, Edge, Brave, Vivaldi,
- * Opera, Opera GX, Firefox), live running-browser status badges, preview-first
- * dry-run verification, and an explicit sign-out confirmation dialog powered
- * by `useCookieCleaner` (`electron/cookieCleaner.cjs`).
+ * Displays individual website cookies extracted read-only from Chrome, Edge,
+ * Brave, Vivaldi, Opera, and Firefox SQLite databases—highlighting known
+ * ad/tracking domains and multi-year stale cookies so users can surgically
+ * remove unwanted trackers without wiping their other website logins.
  */
 
 import React, { useState } from 'react';
@@ -12,16 +12,15 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Clock,
   Cookie,
   Globe,
-  HardDrive,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import type { SystemSpecs } from '../../types/driver';
 import type { CookieCleanerController } from '../../hooks/useCookieCleaner';
-import { formatBytes } from '../../services/diskCleanerService';
 import { BrowserCookiesPanel } from './BrowserCookiesPanel';
 import { CookiePreviewModal } from './CookiePreviewModal';
 import { CookieResultBanner } from './CookieResultBanner';
@@ -35,8 +34,8 @@ interface CookieCleanerViewProps {
 }
 
 /**
- * Top-level Section 05 workspace for scanning and safely clearing desktop
- * browser cookie databases without touching saved passwords or bookmarks.
+ * Top-level Section 05 workspace for inspecting individual sites' cookies and
+ * surgically removing tracking and multi-year stale cookies.
  */
 export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
   controller,
@@ -48,17 +47,29 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
     payload,
     isScanning,
     scanError,
-    selectedTargetIds,
+    filter,
+    browserFilter,
+    searchQuery,
+    sortBy,
+    cleanupMode,
+    filteredSites,
+    selectedSiteIds,
     selectionSummary,
     isDryRunning,
     isCleaning,
     progressEvents,
     lastDryRunResult,
     lastCleanupResult,
+    setFilter,
+    setBrowserFilter,
+    setSearchQuery,
+    setSortBy,
+    setCleanupMode,
     runCookieScan,
-    toggleTarget,
-    toggleBrowserTargets,
-    selectClosedBrowsers,
+    toggleSite,
+    selectAllTrackers,
+    selectStaleSites,
+    selectVisibleSites,
     clearSelection,
     runDryRun,
     executeCleanup,
@@ -67,12 +78,12 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
 
   const [confirmOpen, setConfirmOpen] = useState(false);
 
-  const browsers = payload?.browsers ?? [];
-  const targets = payload?.targets ?? [];
+  const profiles = payload?.profiles ?? [];
+  const allSites = payload?.sites ?? [];
   const warnings = payload?.warnings ?? [];
-  const runningCount = payload?.runningBrowsers.length ?? 0;
+  const trackerCount = payload?.trackerSiteCount ?? 0;
+  const staleCount = payload?.staleSiteCount ?? 0;
 
-  /** Closes the confirmation dialog before running live cleanup so live progress shows in the banner. */
   const handleConfirmCleanup = async () => {
     setConfirmOpen(false);
     await executeCleanup();
@@ -87,15 +98,15 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
             <div className="space-y-2">
               <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-slate-400">
                 <Cookie className="w-3.5 h-3.5" />
-                <span>Browser Cookies</span>
+                <span>Site &amp; Tracking Cookies</span>
               </div>
               <h1 className="text-xl font-bold tracking-tight text-white">
                 Browser Cookie Cleaner
               </h1>
               <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
-                Inspect cookie databases across Chrome, Edge, Brave, Vivaldi, Opera, and Firefox
-                profiles. Only approved cookie files are removed—your saved passwords, bookmarks,
-                and extensions are never touched.
+                Inspect cookies left behind by individual websites across Chrome, Edge, Brave,
+                Vivaldi, Opera, and Firefox. Spot ad trackers and old multi-year cookies, then
+                remove only the sites or trackers you choose—keeping your other logins intact.
               </p>
             </div>
 
@@ -128,21 +139,21 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5 text-teal-300 shrink-0" />
               <span>
-                Safety: <strong className="text-teal-300">Cookie files only</strong>
+                Privacy: <strong className="text-teal-300">100% offline · Cookie values never read</strong>
               </span>
             </span>
             <span>
               Mode:{' '}
               <strong className={isElectron ? 'text-teal-300' : 'text-amber-300'}>
-                {isElectron ? 'No admin prompt required' : 'Web preview'}
+                {isElectron ? 'Per-site SQLite cleanup' : 'Web preview'}
               </strong>
             </span>
             {payload?.scanStats && (
               <span>
                 Scanned:{' '}
                 <strong className="font-mono tabular-nums text-slate-200">
-                  {payload.scanStats.browsersChecked} browsers · {payload.scanStats.profilesDetected}{' '}
-                  {payload.scanStats.profilesDetected === 1 ? 'profile' : 'profiles'} (
+                  {payload.scanStats.profilesRead}/{payload.scanStats.profilesDetected} profiles ·{' '}
+                  {payload.scanStats.totalCookies.toLocaleString()} cookies (
                   {payload.scanStats.durationMs}ms)
                 </strong>
               </span>
@@ -152,19 +163,20 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
 
         {/* Telemetry KPI Strip (Non-Button Neutral Cards) */}
         <section
-          aria-label="Browser cookie summary"
+          aria-label="Site cookie summary"
           className="grid grid-cols-1 sm:grid-cols-3 gap-3"
         >
           <div className="rounded-lg border border-sky-500/20 bg-[#0A131F]/95 px-4 py-3.5 flex items-center justify-between gap-3">
             <div>
               <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                Detected Browsers
+                Websites With Cookies
               </div>
               <div className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
-                {browsers.length}
+                {(payload?.totalSites ?? 0).toLocaleString()}
               </div>
               <div className="text-[11px] text-slate-400">
-                {targets.length} {targets.length === 1 ? 'profile' : 'profiles'} with cookies
+                {(payload?.totalCookies ?? 0).toLocaleString()} total cookies across{' '}
+                {profiles.length} {profiles.length === 1 ? 'profile' : 'profiles'}
               </div>
             </div>
             <Globe className="w-5 h-5 text-slate-400 shrink-0" />
@@ -173,39 +185,48 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
           <div className="rounded-lg border border-sky-500/20 bg-[#0A131F]/95 px-4 py-3.5 flex items-center justify-between gap-3">
             <div>
               <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                Cookie Storage
+                Ad &amp; Tracking Domains
               </div>
-              <div className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
-                {formatBytes(payload?.totalReclaimableBytes ?? 0)}
+              <div
+                className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${
+                  trackerCount > 0 ? 'text-red-400' : 'text-teal-300'
+                }`}
+              >
+                {trackerCount.toLocaleString()}
               </div>
               <div className="text-[11px] text-slate-400">
-                {(payload?.totalFiles ?? 0).toLocaleString()} cookie{' '}
-                {(payload?.totalFiles ?? 0) === 1 ? 'file' : 'files'}
+                {trackerCount > 0
+                  ? 'Safe to remove without signing you out'
+                  : 'No known ad/tracking domains detected'}
               </div>
             </div>
-            <HardDrive className="w-5 h-5 text-slate-400 shrink-0" />
+            {trackerCount > 0 ? (
+              <ShieldAlert className="w-5 h-5 text-red-400 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-5 h-5 text-teal-300 shrink-0" />
+            )}
           </div>
 
           <div className="rounded-lg border border-sky-500/20 bg-[#0A131F]/95 px-4 py-3.5 flex items-center justify-between gap-3">
             <div>
               <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                Open Browsers
+                Old / Unused (1+ Year)
               </div>
               <div
                 className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${
-                  runningCount > 0 ? 'text-amber-300' : 'text-teal-300'
+                  staleCount > 0 ? 'text-amber-300' : 'text-teal-300'
                 }`}
               >
-                {runningCount}
+                {staleCount.toLocaleString()}
               </div>
               <div className="text-[11px] text-slate-400">
-                {runningCount > 0
-                  ? 'Close open browsers before clearing'
-                  : 'All detected browsers are closed'}
+                {staleCount > 0
+                  ? 'Websites sitting untouched for over a year'
+                  : 'No multi-year stale cookies detected'}
               </div>
             </div>
-            {runningCount > 0 ? (
-              <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0" />
+            {staleCount > 0 ? (
+              <Clock className="w-5 h-5 text-amber-300 shrink-0" />
             ) : (
               <CheckCircle2 className="w-5 h-5 text-teal-300 shrink-0" />
             )}
@@ -248,18 +269,30 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
           onDismiss={clearCleanupResults}
         />
 
-        {/* Detected Browsers & Profiles */}
+        {/* Per-Site Explorer & Filter Panel */}
         <BrowserCookiesPanel
-          browsers={browsers}
-          targets={targets}
-          selectedTargetIds={selectedTargetIds}
+          profiles={profiles}
+          allSites={allSites}
+          filteredSites={filteredSites}
+          filter={filter}
+          browserFilter={browserFilter}
+          searchQuery={searchQuery}
+          sortBy={sortBy}
+          cleanupMode={cleanupMode}
+          selectedSiteIds={selectedSiteIds}
           selectionSummary={selectionSummary}
           isScanning={isScanning}
           isDryRunning={isDryRunning}
           isCleaning={isCleaning}
-          onToggleTarget={toggleTarget}
-          onToggleBrowser={toggleBrowserTargets}
-          onSelectClosedBrowsers={selectClosedBrowsers}
+          onSetFilter={setFilter}
+          onSetBrowserFilter={setBrowserFilter}
+          onSetSearchQuery={setSearchQuery}
+          onSetSortBy={setSortBy}
+          onSetCleanupMode={setCleanupMode}
+          onToggleSite={toggleSite}
+          onSelectAllTrackers={selectAllTrackers}
+          onSelectStaleSites={selectStaleSites}
+          onSelectVisibleSites={selectVisibleSites}
           onClearSelection={clearSelection}
           onRunDryRun={() => void runDryRun()}
           onRequestCleanup={() => setConfirmOpen(true)}
@@ -269,11 +302,13 @@ export const CookieCleanerView: React.FC<CookieCleanerViewProps> = ({
         <CookiePreviewModal
           open={confirmOpen}
           isElectron={isElectron}
-          targets={targets}
-          selectedTargetIds={selectedTargetIds}
+          sites={allSites}
+          selectedSiteIds={selectedSiteIds}
           selectionSummary={selectionSummary}
+          cleanupMode={cleanupMode}
           dryRunResult={lastDryRunResult}
           isCleaning={isCleaning}
+          onChangeMode={setCleanupMode}
           onCancel={() => setConfirmOpen(false)}
           onConfirm={() => void handleConfirmCleanup()}
         />
