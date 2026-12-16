@@ -5,6 +5,23 @@
  * (verified automatically by `tests/core/sdio.test.ts`).
  */
 
+import type { DriverHealthScanPayload, RestartDeviceResult } from './health';
+import type {
+  DiskCleanupRequest,
+  DiskCleanupResult,
+  DiskProgressEvent,
+  DiskScanPayload,
+  FolderUsageNode,
+} from './disk';
+import type {
+  AppLeftoverCleanupRequest,
+  AppLeftoverCleanupResult,
+  AppProgressEvent,
+  AppUninstallRequest,
+  AppUninstallResult,
+  InstalledAppsScanPayload,
+} from './apps';
+
 /** Pending driver update entry returned by the Windows Update Agent (WUA) COM API. */
 export interface WuaPendingDriverUpdate {
   UpdateID: string;
@@ -181,7 +198,7 @@ export interface ElectronAPI {
     targets: InstallTargetSpec[];
     createRestorePoint: boolean;
   }) => Promise<InstallDriversResult>;
-  installLocalInf: () => Promise<InstallInfResult>;
+  installLocalInf: (opts?: { createRestorePoint?: boolean }) => Promise<InstallInfResult>;
   onPatchProgress: (cb: (event: PatchProgressEvent) => void) => () => void;
   getSdioStatus: () => Promise<SdioStatus>;
   setupSdio: (opts?: { syncIndexes?: boolean }) => Promise<SdioSetupResult>;
@@ -195,9 +212,28 @@ export interface ElectronAPI {
   openDeviceManager: () => Promise<boolean>;
   openSystemProtection: () => Promise<boolean>;
   runWingetUpgrade: (command: string) => Promise<boolean>;
+  scanDriverHealth: (opts?: { lookbackDays?: number }) => Promise<DriverHealthScanPayload>;
+  restartPnpDevice: (deviceId: string) => Promise<RestartDeviceResult>;
+  scanDiskUsage: (opts?: { includeAdminFolders?: boolean }) => Promise<DiskScanPayload>;
+  analyzeFolderUsage: (
+    rootPath: string,
+    opts?: { maxDepth?: number }
+  ) => Promise<FolderUsageNode | null>;
+  runDiskCleanup: (request: DiskCleanupRequest) => Promise<DiskCleanupResult>;
+  onDiskProgress: (cb: (event: DiskProgressEvent) => void) => () => void;
+  scanInstalledApps: (opts?: {
+    includeSystemApps?: boolean;
+    includeWinget?: boolean;
+  }) => Promise<InstalledAppsScanPayload>;
+  uninstallApps: (request: AppUninstallRequest) => Promise<AppUninstallResult>;
+  cleanAppLeftovers: (request: AppLeftoverCleanupRequest) => Promise<AppLeftoverCleanupResult>;
+  onAppProgress: (cb: (event: AppProgressEvent) => void) => () => void;
 }
 
 declare global {
+  /** Compile-time Vite constant (`true` during `vite build --mode electron`). */
+  const __ELECTRON_BUILD__: boolean;
+
   interface Window {
     electronAPI?: ElectronAPI;
   }

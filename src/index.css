@@ -6,6 +6,24 @@
   :root {
     --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+    /* Interactive Button Tokens (RESERVED strictly for clickable buttons) */
+    --pb-btn-positive-bg: #10B981;
+    --pb-btn-positive-hover: #34D399;
+    --pb-btn-positive-fg: #041510;
+
+    --pb-btn-danger-bg: #DC2626;
+    --pb-btn-danger-hover: #EF4444;
+    --pb-btn-danger-fg: #FFFFFF;
+
+    --pb-btn-caution-bg: #F59E0B;
+    --pb-btn-caution-hover: #FBBF24;
+    --pb-btn-caution-fg: #070D14;
+
+    /* Non-Button Status Tokens (Paired with icons + labels for color-blind safety) */
+    --pb-status-critical: #F87171;
+    --pb-status-warning: #FBBF24;
+    --pb-status-ok: #2DD4BF;
   }
 
   html {
@@ -16,6 +34,212 @@
   code, pre, .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/* ============================================================================
+ * PatchBay Semantic Button, Banner & Status System
+ *
+ * 1. Button Consistency: buttons with similar functions always use the same class.
+ * 2. Button vs Non-Button Separation: solid emerald, solid red, and interactive
+ *    sky-blue button fills are never used on non-interactive headers, KPIs, or tags.
+ * 3. Color-Blind Accessibility: red warnings & green actions are paired with
+ *    high luminance contrast, icons, explicit labels, and 4px left alert stripes;
+ *    passive healthy indicators use cool teal to separate from both red and button green.
+ * ============================================================================ */
+@layer components {
+  /* Positive / Confirm / Execute Primary CTA (Solid Emerald Green) */
+  .pb-btn-positive {
+    background-color: var(--pb-btn-positive-bg);
+    color: var(--pb-btn-positive-fg);
+    border: 1px solid rgba(52, 211, 153, 0.75);
+    font-weight: 600;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  .pb-btn-positive:hover:not(:disabled) {
+    background-color: var(--pb-btn-positive-hover);
+    border-color: #6EE7B7;
+  }
+  .pb-btn-positive:disabled {
+    background-color: #1E293B;
+    color: #64748B;
+    border-color: #334155;
+    cursor: not-allowed;
+  }
+
+  /* Destructive / High-Risk Action CTA (Solid Signal Red) */
+  .pb-btn-danger {
+    background-color: var(--pb-btn-danger-bg);
+    color: var(--pb-btn-danger-fg);
+    border: 1px solid rgba(248, 113, 113, 0.65);
+    font-weight: 600;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  .pb-btn-danger:hover:not(:disabled) {
+    background-color: var(--pb-btn-danger-hover);
+    border-color: #FCA5A5;
+  }
+  .pb-btn-danger:disabled {
+    background-color: #1E293B;
+    color: #64748B;
+    border-color: #334155;
+    cursor: not-allowed;
+  }
+
+  /* Secondary Destructive / Safety Warning Trigger (Outlined Signal Red) */
+  .pb-btn-danger-outline {
+    background-color: rgba(127, 29, 29, 0.45);
+    color: #FECACA;
+    border: 1px solid rgba(239, 68, 68, 0.75);
+    font-weight: 600;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  .pb-btn-danger-outline:hover:not(:disabled) {
+    background-color: rgba(153, 27, 27, 0.65);
+    border-color: #F87171;
+    color: #FFFFFF;
+  }
+  .pb-btn-danger-outline:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Caution / Review Confirmation CTA (Solid Warm Amber) */
+  .pb-btn-caution {
+    background-color: var(--pb-btn-caution-bg);
+    color: var(--pb-btn-caution-fg);
+    border: 1px solid rgba(251, 191, 36, 0.8);
+    font-weight: 600;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  .pb-btn-caution:hover:not(:disabled) {
+    background-color: var(--pb-btn-caution-hover);
+    border-color: #FDE68A;
+  }
+  .pb-btn-caution:disabled {
+    background-color: #1E293B;
+    color: #64748B;
+    border-color: #334155;
+    cursor: not-allowed;
+  }
+
+  /* Admin Elevation / Review Trigger (Outlined Warm Amber) */
+  .pb-btn-caution-outline {
+    background-color: rgba(120, 53, 15, 0.35);
+    color: #FDE68A;
+    border: 1px solid rgba(251, 191, 36, 0.65);
+    font-weight: 600;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  .pb-btn-caution-outline:hover:not(:disabled) {
+    background-color: rgba(146, 64, 14, 0.5);
+    border-color: #FCD34D;
+    color: #FFFFFF;
+  }
+  .pb-btn-caution-outline:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Utility / Scan / Preview / Cross-Section Navigation Button (Sky Blue Interactive) */
+  .pb-btn-action {
+    background-color: rgba(56, 189, 248, 0.12);
+    color: #7DD3FC;
+    border: 1px solid rgba(56, 189, 248, 0.5);
+    font-weight: 600;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  .pb-btn-action:hover:not(:disabled) {
+    background-color: rgba(56, 189, 248, 0.22);
+    border-color: #38BDF8;
+    color: #E0F2FE;
+  }
+  .pb-btn-action:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Neutral / Secondary / Cancel / Escape / Tool Button (Slate) */
+  .pb-btn-secondary {
+    background-color: #0D1929;
+    color: #E2E8F0;
+    border: 1px solid rgba(100, 116, 139, 0.55);
+    font-weight: 500;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  .pb-btn-secondary:hover:not(:disabled) {
+    background-color: #15253B;
+    border-color: #94A3B8;
+    color: #FFFFFF;
+  }
+  .pb-btn-secondary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .pb-btn-positive:focus-visible,
+  .pb-btn-danger:focus-visible,
+  .pb-btn-danger-outline:focus-visible,
+  .pb-btn-caution:focus-visible,
+  .pb-btn-caution-outline:focus-visible,
+  .pb-btn-action:focus-visible,
+  .pb-btn-secondary:focus-visible {
+    outline: 2px solid #38BDF8;
+    outline-offset: 2px;
+  }
+
+  /* Non-Button Alert Banners (4px left accent bar — structurally distinct from buttons) */
+  .pb-alert-critical {
+    background-color: rgba(127, 29, 29, 0.28);
+    border: 1px solid rgba(239, 68, 68, 0.4);
+    border-left: 4px solid #EF4444;
+    color: #FEE2E2;
+  }
+
+  .pb-alert-warning {
+    background-color: rgba(120, 53, 15, 0.24);
+    border: 1px solid rgba(251, 191, 36, 0.4);
+    border-left: 4px solid #FBBF24;
+    color: #FEF3C7;
+  }
+
+  .pb-alert-ok {
+    background-color: rgba(19, 78, 74, 0.24);
+    border: 1px solid rgba(45, 212, 191, 0.35);
+    border-left: 4px solid #2DD4BF;
+    color: #CCFBF1;
+  }
+
+  .pb-alert-info {
+    background-color: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(100, 116, 139, 0.45);
+    border-left: 4px solid #94A3B8;
+    color: #E2E8F0;
+  }
+
+  /* Non-Button Flat Status Badges (No solid button fills; pair with icons + labels) */
+  .pb-badge-critical {
+    background-color: rgba(127, 29, 29, 0.45);
+    border: 1px solid rgba(239, 68, 68, 0.5);
+    color: #FCA5A5;
+  }
+
+  .pb-badge-warning {
+    background-color: rgba(120, 53, 15, 0.4);
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    color: #FDE68A;
+  }
+
+  .pb-badge-ok {
+    background-color: rgba(19, 78, 74, 0.4);
+    border: 1px solid rgba(45, 212, 191, 0.4);
+    color: #99F6E4;
+  }
+
+  .pb-badge-neutral {
+    background-color: rgba(30, 41, 59, 0.75);
+    border: 1px solid rgba(100, 116, 139, 0.45);
+    color: #CBD5E1;
   }
 }
 

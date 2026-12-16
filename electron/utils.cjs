@@ -18,6 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { execFile } = require('child_process');
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -250,6 +251,218 @@ function verify7zFileHeader(filePath, expectedLength) {
 }
 
 // ---------------------------------------------------------------------------
+// Security Validation Helpers (URLs, Winget, Torrent Pieces, Elevated Launch)
+// ---------------------------------------------------------------------------
+
+/** Official Microsoft Update Catalog CDN host suffixes allowed for `.cab` downloads. */
+const TRUSTED_MS_CATALOG_HOST_SUFFIXES = [
+  '.windowsupdate.com',
+  '.update.microsoft.com',
+  '.download.microsoft.com',
+  '.delivery.mp.microsoft.com',
+];
+
+/**
+ * Validates an external URL before passing it to `shell.openExternal`.
+ * Enforces HTTPS (and optionally allowlisted `ms-settings:` deep links),
+ * rejecting plain `http://`, `file://`, `javascript:`, credentials, and control chars.
+ *
+ * @param {unknown} rawUrl
+ * @param {{ allowMsSettings?: boolean }} [opts]
+ * @returns {boolean}
+ */
+function isSafeExternalUrl(rawUrl, opts = {}) {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\x00-\x1f\x7f]/.test(trimmed)) return false;
+
+  if (opts.allowMsSettings && /^ms-settings:[a-z0-9-]+$/i.test(trimmed)) {
+    return true;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  if (!parsed.hostname) return false;
+  return true;
+}
+
+/**
+ * Validates that a `.cab` download URL extracted from Microsoft Update Catalog
+ * belongs to an official Microsoft CDN domain and upgrades `http://` to `https://`.
+ *
+ * @param {unknown} rawUrl
+ * @returns {{ valid: boolean, httpsUrl?: string }}
+ */
+function normalizeTrustedMicrosoftCatalogCabUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return { valid: false };
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    return { valid: false };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false };
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { valid: false };
+  }
+  if (parsed.username || parsed.password) {
+    return { valid: false };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isTrustedHost = TRUSTED_MS_CATALOG_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  if (!isTrustedHost) {
+    return { valid: false };
+  }
+  if (!/\.cab$/i.test(parsed.pathname)) {
+    return { valid: false };
+  }
+
+  parsed.protocol = 'https:';
+  return { valid: true, httpsUrl: parsed.toString() };
+}
+
+/**
+ * Parses and strictly validates a `winget` upgrade/install command so only an
+ * explicit package ID (no extra flags, shell metacharacters, or custom sources)
+ * can be launched.
+ *
+ * @param {unknown} rawCommand
+ * @returns {{ action: 'upgrade' | 'install', packageId: string } | null}
+ */
+function parseSafeWingetCommand(rawCommand) {
+  if (typeof rawCommand !== 'string') return null;
+  const trimmed = rawCommand.trim();
+  const match = /^winget\s+(upgrade|install)\s+(?:--id\s+)?([A-Za-z0-9][A-Za-z0-9._-]{2,127})$/i.exec(
+    trimmed
+  );
+  if (!match) return null;
+  const action = match[1].toLowerCase();
+  const packageId = match[2];
+  if (!packageId.includes('.')) return null;
+  return {
+    action: action === 'upgrade' ? 'upgrade' : 'install',
+    packageId,
+  };
+}
+
+/**
+ * Cryptographically verifies all BitTorrent v1 SHA-1 pieces that fall strictly
+ * within a single downloaded file's byte range `[fileOffset, fileOffset + fileLength)`.
+ *
+ * @param {string} filePath
+ * @param {number} fileOffset
+ * @param {number} fileLength
+ * @param {number} pieceLength
+ * @param {Buffer} piecesBuf
+ * @returns {{ ok: boolean, verifiedPieces: number, totalInteriorPieces: number, failedPieceIndex?: number }}
+ */
+function verifyTorrentFileInteriorPieces(filePath, fileOffset, fileLength, pieceLength, piecesBuf) {
+  if (
+    !filePath ||
+    !fs.existsSync(filePath) ||
+    !Number.isFinite(fileOffset) ||
+    fileOffset < 0 ||
+    !Number.isFinite(fileLength) ||
+    fileLength <= 0 ||
+    !Number.isFinite(pieceLength) ||
+    pieceLength <= 0 ||
+    !Buffer.isBuffer(piecesBuf) ||
+    piecesBuf.length < 20
+  ) {
+    return { ok: false, verifiedPieces: 0, totalInteriorPieces: 0 };
+  }
+
+  const stat = fs.statSync(filePath);
+  if (stat.size !== fileLength) {
+    return { ok: false, verifiedPieces: 0, totalInteriorPieces: 0 };
+  }
+
+  const firstPiece = Math.ceil(fileOffset / pieceLength);
+  const lastPieceExclusive = Math.floor((fileOffset + fileLength) / pieceLength);
+  const maxPiecesInBuf = Math.floor(piecesBuf.length / 20);
+  const endPiece = Math.min(lastPieceExclusive, maxPiecesInBuf);
+
+  if (endPiece <= firstPiece) {
+    return { ok: true, verifiedPieces: 0, totalInteriorPieces: 0 };
+  }
+
+  const totalInteriorPieces = endPiece - firstPiece;
+  const fd = fs.openSync(filePath, 'r');
+  const buf = Buffer.allocUnsafe(pieceLength);
+  let verifiedPieces = 0;
+
+  try {
+    for (let pieceIdx = firstPiece; pieceIdx < endPiece; pieceIdx++) {
+      const localOffset = pieceIdx * pieceLength - fileOffset;
+      let totalRead = 0;
+      while (totalRead < pieceLength) {
+        const n = fs.readSync(fd, buf, totalRead, pieceLength - totalRead, localOffset + totalRead);
+        if (n <= 0) {
+          return { ok: false, verifiedPieces, totalInteriorPieces, failedPieceIndex: pieceIdx };
+        }
+        totalRead += n;
+      }
+
+      const actualDigest = crypto.createHash('sha1').update(buf).digest();
+      const expectedDigest = piecesBuf.subarray(pieceIdx * 20, pieceIdx * 20 + 20);
+      if (!actualDigest.equals(expectedDigest)) {
+        return { ok: false, verifiedPieces, totalInteriorPieces, failedPieceIndex: pieceIdx };
+      }
+      verifiedPieces++;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  return { ok: true, verifiedPieces, totalInteriorPieces };
+}
+
+/**
+ * Builds a PowerShell bootstrapper script (to be passed via `-EncodedCommand`
+ * to an elevated `powershell.exe`) that verifies the SHA-256 hash of `scriptPath`
+ * and every companion file (such as `config.json`) immediately before executing
+ * the script under Administrator privileges — eliminating `%TEMP%` TOCTOU races.
+ *
+ * @param {string} scriptPath
+ * @param {string} expectedScriptSha256
+ * @param {Array<{ path: string, sha256: string }>} [companionFiles=[]]
+ * @returns {string}
+ */
+function buildVerifiedElevatedBootstrapScript(scriptPath, expectedScriptSha256, companionFiles = []) {
+  const esc = (s) => String(s || '').replace(/'/g, "''");
+  const checks = [
+    { path: scriptPath, sha256: String(expectedScriptSha256 || '').toLowerCase() },
+    ...companionFiles.map((f) => ({
+      path: f.path,
+      sha256: String(f.sha256 || '').toLowerCase(),
+    })),
+  ];
+
+  const lines = ["$ErrorActionPreference = 'Stop'"];
+  for (const item of checks) {
+    lines.push(
+      `if ((Get-FileHash -LiteralPath '${esc(item.path)}' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${esc(item.sha256)}') { [Console]::Error.WriteLine('Integrity verification failed before elevated execution.'); exit 87 }`
+    );
+  }
+  lines.push(`& '${esc(scriptPath)}'`);
+  lines.push('exit $LASTEXITCODE');
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
 // Driver Version, Hardware ID & Date Helpers
 // ---------------------------------------------------------------------------
 
@@ -382,6 +595,141 @@ function formatDriverDateIso(rawDate) {
   return str;
 }
 
+/**
+ * Normalizes a Windows or POSIX filesystem path for case-insensitive comparison.
+ *
+ * @param {unknown} rawPath
+ * @returns {string}
+ */
+function normalizeComparePath(rawPath) {
+  if (!rawPath || typeof rawPath !== 'string') return '';
+  let normalized = path.resolve(rawPath).replace(/\//g, '\\');
+  if (normalized.length > 3 && normalized.endsWith('\\')) {
+    normalized = normalized.replace(/\\+$/, '');
+  }
+  return normalized.toLowerCase();
+}
+
+/**
+ * Returns `true` when a raw path contains null bytes, `..` traversal segments,
+ * or UNC network prefixes (`\\server\share`).
+ *
+ * @param {unknown} rawPath
+ * @returns {boolean}
+ */
+function hasUnsafePathSyntax(rawPath) {
+  if (typeof rawPath !== 'string') return true;
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return true;
+  if (/^\\\\/.test(trimmed)) return true;
+  const segments = trimmed.split(/[\\/]+/);
+  if (segments.some((seg) => seg === '..')) return true;
+  return false;
+}
+
+/**
+ * Unwraps PowerShell `ConvertTo-Json` outputs (which collapse 1-element arrays
+ * into plain objects) into a consistent JS array.
+ *
+ * @template T
+ * @param {T | T[] | null | undefined} raw
+ * @returns {T[]}
+ */
+function toArray(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === 'object') return [raw];
+  return [];
+}
+
+/**
+ * Incrementally reads newly appended UTF-8 bytes from `filePath` starting at
+ * `byteOffset`, avoiding re-reading the entire file on every log-polling tick.
+ *
+ * @param {string} filePath
+ * @param {number} [byteOffset=0]
+ * @returns {{ chunk: string, nextOffset: number }}
+ */
+function readFileDeltaUtf8(filePath, byteOffset = 0) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { chunk: '', nextOffset: byteOffset };
+  }
+  const st = fs.statSync(filePath);
+  const start = Math.max(0, byteOffset);
+  if (st.size <= start) {
+    return { chunk: '', nextOffset: st.size < start ? st.size : start };
+  }
+  const len = st.size - start;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(len);
+    const bytesRead = fs.readSync(fd, buf, 0, len, start);
+    return {
+      chunk: buf.subarray(0, bytesRead).toString('utf8'),
+      nextOffset: start + bytesRead,
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Executes a PowerShell script via UTF-16LE Base64 `-EncodedCommand` so arbitrary
+ * paths or Unicode names cannot break shell quoting. Never rejects; callers inspect
+ * `{ error, stdout, stderr }`.
+ *
+ * @param {string} script
+ * @param {{ timeoutMs?: number, maxBuffer?: number }} [opts]
+ * @returns {Promise<{ error: Error | null, stdout: string, stderr: string }>}
+ */
+function execPowerShellEncoded(script, opts = {}) {
+  const timeoutMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : 35000;
+  const maxBuffer = typeof opts.maxBuffer === 'number' && opts.maxBuffer > 0 ? opts.maxBuffer : 32 * 1024 * 1024;
+
+  return new Promise((resolve) => {
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      { maxBuffer, windowsHide: true, timeout: timeoutMs },
+      (error, stdout, stderr) => {
+        resolve({
+          error,
+          stdout: (stdout || '').replace(/^\uFEFF/, '').trim(),
+          stderr: (stderr || '').trim(),
+        });
+      }
+    );
+  });
+}
+
+/**
+ * Runs a PowerShell script non-elevated via `-EncodedCommand` and parses its JSON stdout.
+ *
+ * @param {string} script
+ * @param {{
+ *   timeoutMs?: number,
+ *   maxBuffer?: number,
+ *   failMessage?: string,
+ *   emptyMessage?: string,
+ *   parseMessage?: string
+ * }} [opts]
+ * @returns {Promise<object>}
+ */
+async function execPowerShellJson(script, opts = {}) {
+  const { error, stdout, stderr } = await execPowerShellEncoded(script, opts);
+  if (error) {
+    throw new Error((stderr || error.message || opts.failMessage || 'PowerShell execution failed.').trim());
+  }
+  if (!stdout) {
+    throw new Error(opts.emptyMessage || 'Windows returned no output.');
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    throw new Error(opts.parseMessage || "Couldn't parse JSON output from Windows.");
+  }
+}
+
 module.exports = {
   BROWSER_UA,
   ARCHIVE_MAGIC,
@@ -396,6 +744,11 @@ module.exports = {
   verifyCabMagicHeader,
   verifyZipFileHeader,
   verify7zFileHeader,
+  isSafeExternalUrl,
+  normalizeTrustedMicrosoftCatalogCabUrl,
+  parseSafeWingetCommand,
+  verifyTorrentFileInteriorPieces,
+  buildVerifiedElevatedBootstrapScript,
   parseVersionTuple,
   compareVersions,
   normalizeHwKey,
@@ -403,4 +756,10 @@ module.exports = {
   extractCatalogQueryKey,
   parseDriverDateMs,
   formatDriverDateIso,
+  normalizeComparePath,
+  hasUnsafePathSyntax,
+  toArray,
+  readFileDeltaUtf8,
+  execPowerShellEncoded,
+  execPowerShellJson,
 };

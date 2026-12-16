@@ -1,5 +1,5 @@
 {
-  "name": "PatchBay - Hardware Topology & Driver Diagnostic",
-  "description": "Bare-metal Windows hardware schematic, PCIe bus topology scanner, and driver .inf patch utility.",
+  "name": "PatchBay — PC Driver Updater & Health Check",
+  "description": "Easily scan, update, and check the health of your Windows PC drivers.",
   "requestFramePermissions": []
 }

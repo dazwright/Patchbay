@@ -27,7 +27,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Hardware discovery & driver update installation
   scanPcDrivers: () => ipcRenderer.invoke('scan-pc-drivers'),
   installWindowsDrivers: (params) => ipcRenderer.invoke('install-windows-drivers', params),
-  installLocalInf: () => ipcRenderer.invoke('install-local-inf'),
+  installLocalInf: (opts) => ipcRenderer.invoke('install-local-inf', opts),
   onPatchProgress: (callback) => subscribeChannel('patch-progress', callback),
 
   // Snappy Driver Installer Origin (SDIO) DriverPack management
@@ -45,4 +45,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openDeviceManager: () => ipcRenderer.invoke('open-device-manager'),
   openSystemProtection: () => ipcRenderer.invoke('open-system-protection'),
   runWingetUpgrade: (command) => ipcRenderer.invoke('run-winget-upgrade', command),
+
+  // Section 2: Driver Health & Stability Diagnostics
+  scanDriverHealth: (opts) => ipcRenderer.invoke('scan-driver-health', opts),
+  restartPnpDevice: (deviceId) => ipcRenderer.invoke('restart-pnp-device', deviceId),
+
+  // Section 3: Disk Usage & Safe Cleaner
+  scanDiskUsage: (opts) => ipcRenderer.invoke('scan-disk-usage', opts),
+  analyzeFolderUsage: (rootPath, opts) => ipcRenderer.invoke('analyze-folder-usage', rootPath, opts),
+  runDiskCleanup: (request) => ipcRenderer.invoke('run-disk-cleanup', request),
+  onDiskProgress: (callback) => subscribeChannel('disk-progress', callback),
+
+  // Section 4: Installed Apps Manager
+  scanInstalledApps: (opts) => ipcRenderer.invoke('scan-installed-apps', opts),
+  uninstallApps: (request) => ipcRenderer.invoke('uninstall-apps', request),
+  cleanAppLeftovers: (request) => ipcRenderer.invoke('clean-app-leftovers', request),
+  onAppProgress: (callback) => subscribeChannel('app-progress', callback),
 });

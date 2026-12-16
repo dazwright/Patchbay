@@ -5,12 +5,21 @@
  * Electron desktop app), this module can communicate with a user-installed
  * local PowerShell HTTP listener on `127.0.0.1:47821` to fetch real
  * `Win32_PnPSignedDriver` inventory without manual JSON copy/paste.
+ *
+ * Security invariants:
+ *   - Strict single-origin CORS allowlist (never `Access-Control-Allow-Origin: *`).
+ *   - Per-installation 256-bit random `X-PatchBay-Token` header required on every
+ *     non-OPTIONS endpoint so unrelated websites cannot query local hardware info.
+ *   - Origin URL is strictly validated before embedding in the `.bat`/`.vbs`/`.ps1`
+ *     installer template to prevent command injection.
  */
 
 import { DriverItem, SystemSpecs } from '../types/driver';
 import { parsePowerShellDriverExport } from './hardwareScanner';
 
 export const LOCAL_AGENT_URL = 'http://127.0.0.1:47821';
+const AGENT_TOKEN_STORAGE_KEY = 'patchbay_local_agent_token_v1';
+const DEFAULT_SAFE_ORIGIN = 'http://localhost:3000';
 
 export interface AgentHealth {
   connected: boolean;
@@ -25,15 +34,79 @@ export interface LiveScanResult {
 }
 
 /**
- * Probes `127.0.0.1:47821/health` with a short timeout to detect whether the
- * optional PatchBay Local Windows Bridge Agent is active.
+ * Validates and normalizes an app URL down to a strict safe origin string
+ * (`https://...` or loopback `http://localhost` / `http://127.0.0.1`) with
+ * zero shell/script metacharacters.
+ */
+export function sanitizeAgentOrigin(rawUrl: string): string {
+  if (typeof rawUrl !== 'string') return DEFAULT_SAFE_ORIGIN;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /["'&|<>%^`$\r\n\0\s]/.test(trimmed)) return DEFAULT_SAFE_ORIGIN;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return DEFAULT_SAFE_ORIGIN;
+  }
+
+  if (parsed.username || parsed.password) return DEFAULT_SAFE_ORIGIN;
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    return DEFAULT_SAFE_ORIGIN;
+  }
+
+  return parsed.origin;
+}
+
+/** Generates a 256-bit cryptographically random hex token for local-agent auth. */
+export function generateAgentToken(): string {
+  const bytes = new Uint8Array(32);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Reads (or ingests from URL hash once) the persisted local-agent auth token. */
+function getStoredAgentToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const hash = window.location.hash || '';
+    const match = /agent_token=([a-f0-9]{64})/i.exec(hash);
+    if (match) {
+      const token = match[1].toLowerCase();
+      localStorage.setItem(AGENT_TOKEN_STORAGE_KEY, token);
+      // Immediately strip the secret token from the address bar / browser history.
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      return token;
+    }
+    const existing = localStorage.getItem(AGENT_TOKEN_STORAGE_KEY);
+    return existing && /^[a-f0-9]{64}$/i.test(existing) ? existing : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Probes `127.0.0.1:47821/health` with a short timeout and the per-install
+ * `X-PatchBay-Token` to detect whether the local Windows Bridge Agent is active.
  */
 export async function checkLocalAgent(): Promise<AgentHealth> {
+  const token = getStoredAgentToken();
+  if (!token) return { connected: false };
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 1200);
   try {
     const res = await fetch(`${LOCAL_AGENT_URL}/health`, {
       method: 'GET',
+      headers: { 'X-PatchBay-Token': token },
       signal: controller.signal,
     });
     if (!res.ok) return { connected: false };
@@ -42,7 +115,7 @@ export async function checkLocalAgent(): Promise<AgentHealth> {
       connected: true,
       hostname: data.hostname,
       osCaption: data.os,
-      agentVersion: data.version || '1.0.0',
+      agentVersion: data.version || '1.1.0',
     };
   } catch {
     return { connected: false };
@@ -53,10 +126,18 @@ export async function checkLocalAgent(): Promise<AgentHealth> {
 
 /**
  * Fetches live `Win32_PnPSignedDriver` records and host specifications from
- * the local Windows Bridge Agent.
+ * the authenticated local Windows Bridge Agent.
  */
 export async function runLiveAgentScan(): Promise<LiveScanResult> {
-  const res = await fetch(`${LOCAL_AGENT_URL}/scan`, { method: 'GET' });
+  const token = getStoredAgentToken();
+  if (!token) {
+    throw new Error('Local Windows agent token is missing. Re-run the Windows Helper setup.');
+  }
+
+  const res = await fetch(`${LOCAL_AGENT_URL}/scan`, {
+    method: 'GET',
+    headers: { 'X-PatchBay-Token': token },
+  });
   if (!res.ok) {
     throw new Error('Local Windows agent failed to execute scan.');
   }
@@ -78,39 +159,41 @@ export async function runLiveAgentScan(): Promise<LiveScanResult> {
       minute: '2-digit',
       second: '2-digit',
     }),
-    importedCustomFile: `Live Windows Agent (${data.hostname || 'Local PC'})`,
+    importedCustomFile: `Windows Helper (${data.hostname || 'This PC'})`,
   };
 
   return { specs, drivers: parsedDrivers };
 }
 
 /**
- * Generates and downloads a self-contained Windows `.bat` bootstrapper that
- * installs the local PowerShell WMI bridge into `%LOCALAPPDATA%\PatchBay`,
- * creates Desktop/Start Menu shortcuts, and opens the web UI in standalone mode.
+ * Builds the hardened `.bat` installer script text (pure helper exported for unit testing).
  */
-export function downloadWindowsInstaller(appUrl: string) {
-  const cleanUrl = appUrl.replace(/\/+$/, '');
+export function buildWindowsInstallerBat(appUrl: string, token: string): string {
+  const safeOrigin = sanitizeAgentOrigin(appUrl);
+  const safeToken = /^[a-f0-9]{64}$/i.test(token) ? token.toLowerCase() : generateAgentToken();
+  const launchUrl = `${safeOrigin}/#agent_token=${safeToken}`;
 
-  const batScript = `@echo off
+  return `@echo off
 setlocal enabledelayedexpansion
-title PatchBay Windows Bridge Installer
+title PatchBay Windows Helper Setup
 color 0B
 
 echo ============================================================================
-echo   PatchBay - Local Windows WMI Bridge Installer
+echo   PatchBay - Windows Helper Setup
 echo ============================================================================
 echo.
-echo Target App URL : ${cleanUrl}
-echo Install Folder : %LOCALAPPDATA%\\PatchBay
+echo Target App Origin : ${safeOrigin}
+echo Install Folder    : %LOCALAPPDATA%\\PatchBay
 echo.
 
 set "INSTALL_DIR=%LOCALAPPDATA%\\PatchBay"
 if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 
-echo [1/4] Installing Local Windows Hardware Bridge (PowerShell WMI Agent)...
+echo [1/4] Installing PatchBay Windows Helper...
 (
 echo $ErrorActionPreference = 'SilentlyContinue'
+echo $allowedOrigin = '${safeOrigin}'
+echo $expectedToken = '${safeToken}'
 echo $listener = New-Object System.Net.HttpListener
 echo $listener.Prefixes.Add^('http://127.0.0.1:47821/'^)
 echo try { $listener.Start^(^) } catch { exit 0 }
@@ -119,22 +202,36 @@ echo while ^($listener.IsListening^) {
 echo   $ctx = $listener.GetContext^(^)
 echo   $req = $ctx.Request
 echo   $res = $ctx.Response
-echo   $res.Headers.Add^('Access-Control-Allow-Origin', '*'^)
-echo   $res.Headers.Add^('Access-Control-Allow-Methods', 'GET, POST, OPTIONS'^)
-echo   $res.Headers.Add^('Access-Control-Allow-Headers', 'Content-Type'^)
-echo   $res.Headers.Add^('Access-Control-Allow-Private-Network', 'true'^)
+echo   $reqOrigin = $req.Headers['Origin']
+echo   if ^($reqOrigin -eq $allowedOrigin^) {
+echo     $res.Headers.Add^('Access-Control-Allow-Origin', $allowedOrigin^)
+echo     $res.Headers.Add^('Vary', 'Origin'^)
+echo     $res.Headers.Add^('Access-Control-Allow-Methods', 'GET, POST, OPTIONS'^)
+echo     $res.Headers.Add^('Access-Control-Allow-Headers', 'Content-Type, X-PatchBay-Token'^)
+echo     $res.Headers.Add^('Access-Control-Allow-Private-Network', 'true'^)
+echo   }
 echo   if ^($req.HttpMethod -eq 'OPTIONS'^) {
-echo     $res.StatusCode = 204
+echo     $res.StatusCode = if ^($reqOrigin -eq $allowedOrigin^) { 204 } else { 403 }
+echo     $res.Close^(^)
+echo     continue
+echo   }
+echo   $providedToken = $req.Headers['X-PatchBay-Token']
+echo   if ^(-not $providedToken -or $providedToken -cne $expectedToken^) {
+echo     $res.StatusCode = 403
+echo     $denyBytes = [System.Text.Encoding]::UTF8.GetBytes^('{"error":"unauthorized"}'^)
+echo     $res.ContentType = 'application/json; charset=utf-8'
+echo     $res.ContentLength64 = $denyBytes.Length
+echo     $res.OutputStream.Write^($denyBytes, 0, $denyBytes.Length^)
 echo     $res.Close^(^)
 echo     continue
 echo   }
 echo   $path = $req.Url.AbsolutePath
 echo   $body = '{}'
-echo   if ^($path -eq '/health'^) {
+echo   if ^($path -eq '/health' -and $req.HttpMethod -eq 'GET'^) {
 echo     $os = ^(Get-CimInstance Win32_OperatingSystem^).Caption
-echo     $payload = @{ status = 'ok'; version = '1.0.0'; hostname = $env:COMPUTERNAME; os = $os }
+echo     $payload = @{ status = 'ok'; version = '1.1.0'; hostname = $env:COMPUTERNAME; os = $os }
 echo     $body = $payload ^| ConvertTo-Json -Compress
-echo   } elseif ^($path -eq '/scan'^) {
+echo   } elseif ^($path -eq '/scan' -and $req.HttpMethod -eq 'GET'^) {
 echo     $os = ^(Get-CimInstance Win32_OperatingSystem^).Caption
 echo     $cpu = ^(Get-CimInstance Win32_Processor ^| Select-Object -First 1^).Name
 echo     $cs = Get-CimInstance Win32_ComputerSystem
@@ -154,7 +251,7 @@ echo       bios = "$^($bios.SMBIOSBIOSVersion^)"
 echo       drivers = $drivers
 echo     }
 echo     $body = $payload ^| ConvertTo-Json -Depth 3 -Compress
-echo   } elseif ^($path -eq '/devmgmt'^) {
+echo   } elseif ^($path -eq '/devmgmt' -and $req.HttpMethod -eq 'POST'^) {
 echo     Start-Process 'devmgmt.msc'
 echo     $body = '{"launched":true}'
 echo   } else {
@@ -184,13 +281,13 @@ echo ^)
 echo launched = False
 echo For Each p In edgePaths
 echo   If fso.FileExists^(p^) Then
-echo     WshShell.Run """" ^& p ^& """ --app=${cleanUrl}", 1, False
+echo     WshShell.Run """" ^& p ^& """ --app=${launchUrl}", 1, False
 echo     launched = True
 echo     Exit For
 echo   End If
 echo Next
 echo If Not launched Then
-echo   WshShell.Run "${cleanUrl}", 1, False
+echo   WshShell.Run "${launchUrl}", 1, False
 echo End If
 ) > "%INSTALL_DIR%\\Launch-PatchBay.vbs"
 
@@ -229,14 +326,29 @@ echo ===========================================================================
 echo   Installation Complete!
 echo   - Desktop shortcut created: PatchBay
 echo   - Start Menu shortcut created: PatchBay
-echo   - Local WMI Hardware Bridge ready on 127.0.0.1:47821
+echo   - Authenticated local WMI Hardware Bridge ready on 127.0.0.1:47821
 echo ============================================================================
 echo.
 echo Launching PatchBay now...
 start "" wscript.exe "%INSTALL_DIR%\\Launch-PatchBay.vbs"
 timeout /t 3 >nul
 `;
+}
 
+/**
+ * Generates and downloads a self-contained Windows `.bat` bootstrapper that
+ * installs the authenticated local PowerShell WMI bridge into `%LOCALAPPDATA%\PatchBay`,
+ * creates Desktop/Start Menu shortcuts, and opens the web UI in standalone mode.
+ */
+export function downloadWindowsInstaller(appUrl: string) {
+  const token = generateAgentToken();
+  try {
+    localStorage.setItem(AGENT_TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Ignore storage quota errors.
+  }
+
+  const batScript = buildWindowsInstallerBat(appUrl, token);
   const blob = new Blob([batScript], { type: 'application/x-bat' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
