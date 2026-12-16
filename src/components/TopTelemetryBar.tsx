@@ -14,6 +14,7 @@ import {
   Activity,
   HardDrive,
   AppWindow,
+  Cookie,
   AlertTriangle,
   CheckCircle2,
   ListChecks,
@@ -22,7 +23,7 @@ import { PatchBayLogo } from './PatchBayLogo';
 import { SystemSpecs } from '../types/driver';
 
 /** Active workspace section identifiers shown in the top segmented switcher. */
-export type PatchBaySection = 'updates' | 'health' | 'disk' | 'apps';
+export type PatchBaySection = 'updates' | 'health' | 'disk' | 'apps' | 'cookies';
 
 /** Props for {@link TopTelemetryBar}. */
 interface TopTelemetryBarProps {
@@ -36,6 +37,8 @@ interface TopTelemetryBarProps {
   installedAppCount?: number;
   bloatwareAppCount?: number;
   queuedAppNames?: string[];
+  cookieProfileCount?: number;
+  cookieRunningCount?: number;
   isScanning: boolean;
   isCheckingSdio: boolean;
   isExecuting: boolean;
@@ -62,6 +65,8 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   installedAppCount,
   bloatwareAppCount,
   queuedAppNames = [],
+  cookieProfileCount,
+  cookieRunningCount,
   isScanning,
   isCheckingSdio,
   isExecuting,
@@ -118,6 +123,17 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           : undefined,
       badgeTone:
         typeof bloatwareAppCount === 'number' && bloatwareAppCount > 0 ? 'warning' : 'neutral',
+    },
+    {
+      id: 'cookies',
+      label: 'Cookies',
+      icon: <Cookie className="w-3.5 h-3.5 shrink-0" />,
+      badge:
+        typeof cookieProfileCount === 'number' && cookieProfileCount > 0
+          ? String(cookieProfileCount)
+          : undefined,
+      badgeTone:
+        typeof cookieRunningCount === 'number' && cookieRunningCount > 0 ? 'warning' : 'neutral',
     },
   ];
 
@@ -311,7 +327,12 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             {specs.osBuild}
           </span>
           <span className="text-slate-500 font-mono text-[11px] uppercase tracking-wider">
-            · {activeSection === 'health' ? 'PC Health Check' : 'Disk Cleanup'}
+            ·{' '}
+            {activeSection === 'health'
+              ? 'PC Health Check'
+              : activeSection === 'disk'
+              ? 'Disk Cleanup'
+              : 'Browser Cookies'}
           </span>
         </div>
       )}

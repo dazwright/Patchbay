@@ -19,17 +19,25 @@ import { useDriverUpdates } from './hooks/useDriverUpdates';
 import { useDriverHealth } from './hooks/useDriverHealth';
 import { useDiskCleaner } from './hooks/useDiskCleaner';
 import { useInstalledApps } from './hooks/useInstalledApps';
+import { useCookieCleaner } from './hooks/useCookieCleaner';
 import { formatBytes } from './services/diskCleanerService';
 import { DriverUpdatesView } from './features/updates/DriverUpdatesView';
 import { DriverHealthView } from './features/health/DriverHealthView';
 import { DiskCleanerView } from './features/disk/DiskCleanerView';
 import { InstalledAppsView } from './features/apps/InstalledAppsView';
+import { CookieCleanerView } from './features/cookies/CookieCleanerView';
 
 const STORAGE_SECTION_KEY = 'patchbay_active_section_v1';
 
 /** Type guard validating persisted active-tab values read from `localStorage`. */
 function isValidSection(value: unknown): value is PatchBaySection {
-  return value === 'updates' || value === 'health' || value === 'disk' || value === 'apps';
+  return (
+    value === 'updates' ||
+    value === 'health' ||
+    value === 'disk' ||
+    value === 'apps' ||
+    value === 'cookies'
+  );
 }
 
 /**
@@ -63,6 +71,7 @@ export default function App() {
     health: activeSection === 'health',
     disk: activeSection === 'disk',
     apps: activeSection === 'apps',
+    cookies: activeSection === 'cookies',
   }));
 
   const handleSelectSection = (section: PatchBaySection) => {
@@ -80,6 +89,7 @@ export default function App() {
   const installedApps = useInstalledApps(driverUpdates.correlationDrivers, {
     autoScan: openedSections.apps,
   });
+  const cookieCleaner = useCookieCleaner({ autoScan: openedSections.cookies });
 
   const reclaimableLabel =
     diskCleaner.payload && diskCleaner.payload.totalReclaimableBytes > 0
@@ -105,6 +115,8 @@ export default function App() {
         installedAppCount={installedApps.payload?.totalInstalledCount}
         bloatwareAppCount={installedApps.payload?.bloatwareCount}
         queuedAppNames={installedApps.queuedApps.map((a) => a.name)}
+        cookieProfileCount={cookieCleaner.payload?.targets.length}
+        cookieRunningCount={cookieCleaner.payload?.runningBrowsers.length}
         isScanning={driverUpdates.isScanning}
         isCheckingSdio={driverUpdates.isCheckingSdio}
         isExecuting={driverUpdates.isExecuting}
@@ -144,6 +156,14 @@ export default function App() {
           onJumpToUpdates={() => handleSelectSection('updates')}
           onJumpToDriver={handleJumpToDriver}
           onJumpToDisk={() => handleSelectSection('disk')}
+        />
+      )}
+
+      {activeSection === 'cookies' && (
+        <CookieCleanerView
+          controller={cookieCleaner}
+          specs={driverUpdates.specs}
+          onJumpToUpdates={() => handleSelectSection('updates')}
         />
       )}
 

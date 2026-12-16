@@ -8,24 +8,26 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from '../../src/App';
 import { createMockElectronApi } from '../helpers/mockElectronApi';
 
-describe('PatchBay 4-section shell navigation', () => {
+describe('PatchBay 5-section shell navigation', () => {
   beforeEach(() => {
     localStorage.clear();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  it('switches cleanly between Drivers, PC Health, Disk Cleanup, and Apps sections', () => {
+  it('switches cleanly between Drivers, PC Health, Disk Cleanup, Apps, and Cookies sections', () => {
     render(<App />);
 
     const updatesTab = screen.getByRole('tab', { name: /drivers/i });
     const healthTab = screen.getByRole('tab', { name: /pc health/i });
     const diskTab = screen.getByRole('tab', { name: /disk cleanup/i });
     const appsTab = screen.getByRole('tab', { name: /^apps/i });
+    const cookiesTab = screen.getByRole('tab', { name: /cookies/i });
 
     expect(updatesTab).toHaveAttribute('aria-selected', 'true');
     expect(healthTab).toHaveAttribute('aria-selected', 'false');
     expect(diskTab).toHaveAttribute('aria-selected', 'false');
     expect(appsTab).toHaveAttribute('aria-selected', 'false');
+    expect(cookiesTab).toHaveAttribute('aria-selected', 'false');
 
     fireEvent.click(healthTab);
     expect(healthTab).toHaveAttribute('aria-selected', 'true');
@@ -39,11 +41,15 @@ describe('PatchBay 4-section shell navigation', () => {
     expect(appsTab).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('heading', { name: /Installed Apps/i })).toBeInTheDocument();
 
+    fireEvent.click(cookiesTab);
+    expect(cookiesTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { name: /Browser Cookie Cleaner/i })).toBeInTheDocument();
+
     fireEvent.click(updatesTab);
     expect(updatesTab).toHaveAttribute('aria-selected', 'true');
   });
 
-  it('lazily triggers PC Health, Disk Cleanup, and Apps scans only on first visit in Electron mode', async () => {
+  it('lazily triggers PC Health, Disk Cleanup, Apps, and Cookies scans only on first visit in Electron mode', async () => {
     const scanPcDrivers = vi.fn().mockResolvedValue({
       hostname: 'LAZY-RIG',
       os: 'Microsoft Windows 11 Pro',
@@ -101,11 +107,23 @@ describe('PatchBay 4-section shell navigation', () => {
       },
     });
 
+    const scanBrowserCookies = vi.fn().mockResolvedValue({
+      scannedAt: '2026-12-16T15:50:00.000Z',
+      status: 'ok',
+      browsers: [],
+      targets: [],
+      totalReclaimableBytes: 0,
+      totalFiles: 0,
+      runningBrowsers: [],
+      warnings: [],
+    });
+
     window.electronAPI = createMockElectronApi({
       scanPcDrivers,
       scanDriverHealth,
       scanDiskUsage,
       scanInstalledApps,
+      scanBrowserCookies,
     });
 
     render(<App />);
@@ -116,6 +134,7 @@ describe('PatchBay 4-section shell navigation', () => {
     expect(scanDriverHealth).not.toHaveBeenCalled();
     expect(scanDiskUsage).not.toHaveBeenCalled();
     expect(scanInstalledApps).not.toHaveBeenCalled();
+    expect(scanBrowserCookies).not.toHaveBeenCalled();
 
     // Open PC Health -> triggers health scan only
     fireEvent.click(screen.getByRole('tab', { name: /pc health/i }));
@@ -124,6 +143,7 @@ describe('PatchBay 4-section shell navigation', () => {
     });
     expect(scanDiskUsage).not.toHaveBeenCalled();
     expect(scanInstalledApps).not.toHaveBeenCalled();
+    expect(scanBrowserCookies).not.toHaveBeenCalled();
 
     // Open Disk Cleanup -> triggers disk scan only
     fireEvent.click(screen.getByRole('tab', { name: /disk cleanup/i }));
@@ -131,11 +151,19 @@ describe('PatchBay 4-section shell navigation', () => {
       expect(scanDiskUsage).toHaveBeenCalledTimes(1);
     });
     expect(scanInstalledApps).not.toHaveBeenCalled();
+    expect(scanBrowserCookies).not.toHaveBeenCalled();
 
-    // Open Apps -> triggers apps scan
+    // Open Apps -> triggers apps scan only
     fireEvent.click(screen.getByRole('tab', { name: /^apps/i }));
     await waitFor(() => {
       expect(scanInstalledApps).toHaveBeenCalledTimes(1);
+    });
+    expect(scanBrowserCookies).not.toHaveBeenCalled();
+
+    // Open Cookies -> triggers browser cookie scan
+    fireEvent.click(screen.getByRole('tab', { name: /cookies/i }));
+    await waitFor(() => {
+      expect(scanBrowserCookies).toHaveBeenCalledTimes(1);
     });
 
     // Returning to previously opened tabs reuses cached state without extra scans
@@ -143,11 +171,13 @@ describe('PatchBay 4-section shell navigation', () => {
     fireEvent.click(screen.getByRole('tab', { name: /pc health/i }));
     fireEvent.click(screen.getByRole('tab', { name: /disk cleanup/i }));
     fireEvent.click(screen.getByRole('tab', { name: /^apps/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /cookies/i }));
 
     expect(scanPcDrivers).toHaveBeenCalledTimes(1);
     expect(scanDriverHealth).toHaveBeenCalledTimes(1);
     expect(scanDiskUsage).toHaveBeenCalledTimes(1);
     expect(scanInstalledApps).toHaveBeenCalledTimes(1);
+    expect(scanBrowserCookies).toHaveBeenCalledTimes(1);
   });
 
   it('shows queued app names in the top bar and clears the queue when the Apps window is reloaded', async () => {

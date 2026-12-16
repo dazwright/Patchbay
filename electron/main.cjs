@@ -31,6 +31,7 @@ const sdio = require('./sdio.cjs');
 const driverHealth = require('./driverHealth.cjs');
 const diskCleaner = require('./diskCleaner.cjs');
 const appManager = require('./appManager.cjs');
+const cookieCleaner = require('./cookieCleaner.cjs');
 const {
   BROWSER_UA,
   resilientFetch,
@@ -57,7 +58,7 @@ let mainWindow = null;
 /**
  * Safely forwards an IPC event from the main process to the active BrowserWindow.
  *
- * @param {'patch-progress' | 'sdio-progress' | 'disk-progress' | 'app-progress'} channel
+ * @param {'patch-progress' | 'sdio-progress' | 'disk-progress' | 'app-progress' | 'cookie-progress'} channel
  * @param {object} payload
  */
 function emitRendererEvent(channel, payload) {
@@ -1698,5 +1699,19 @@ ipcMain.handle('clean-app-leftovers', async (_event, request = {}) => {
   return appManager.cleanAppLeftovers(request, {
     runElevatedScript: runElevatedPowerShellScript,
     onProgress: (ev) => emitRendererEvent('app-progress', ev),
+  });
+});
+
+// ---------------------------------------------------------------------------
+// IPC Handlers: Section 5 (Browser Cookie Cleaner)
+// ---------------------------------------------------------------------------
+
+ipcMain.handle('scan-browser-cookies', async () => {
+  return cookieCleaner.scanBrowserCookies();
+});
+
+ipcMain.handle('clean-browser-cookies', async (_event, request = {}) => {
+  return cookieCleaner.cleanBrowserCookies(request, {
+    onProgress: (ev) => emitRendererEvent('cookie-progress', ev),
   });
 });

@@ -61,4 +61,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   uninstallApps: (request) => ipcRenderer.invoke('uninstall-apps', request),
   cleanAppLeftovers: (request) => ipcRenderer.invoke('clean-app-leftovers', request),
   onAppProgress: (callback) => subscribeChannel('app-progress', callback),
+
+  // Section 5: Browser Cookie Cleaner
+  scanBrowserCookies: () => ipcRenderer.invoke('scan-browser-cookies'),
+  cleanBrowserCookies: (request) => ipcRenderer.invoke('clean-browser-cookies', request),
+  onCookieProgress: (callback) => subscribeChannel('cookie-progress', callback),
 });

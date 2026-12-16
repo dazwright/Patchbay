@@ -21,6 +21,12 @@ import type {
   AppUninstallResult,
   InstalledAppsScanPayload,
 } from './apps';
+import type {
+  CookieCleanupRequest,
+  CookieCleanupResult,
+  CookieProgressEvent,
+  CookieScanPayload,
+} from './cookies';
 
 /** Pending driver update entry returned by the Windows Update Agent (WUA) COM API. */
 export interface WuaPendingDriverUpdate {
@@ -228,6 +234,9 @@ export interface ElectronAPI {
   uninstallApps: (request: AppUninstallRequest) => Promise<AppUninstallResult>;
   cleanAppLeftovers: (request: AppLeftoverCleanupRequest) => Promise<AppLeftoverCleanupResult>;
   onAppProgress: (cb: (event: AppProgressEvent) => void) => () => void;
+  scanBrowserCookies: () => Promise<CookieScanPayload>;
+  cleanBrowserCookies: (request: CookieCleanupRequest) => Promise<CookieCleanupResult>;
+  onCookieProgress: (cb: (event: CookieProgressEvent) => void) => () => void;
 }
 
 declare global {

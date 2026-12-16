@@ -118,6 +118,27 @@ export function createMockElectronApi(overrides: Partial<ElectronAPI> = {}): Ele
       logs: [],
     }),
     onAppProgress: vi.fn().mockReturnValue(() => {}),
+    scanBrowserCookies: vi.fn().mockResolvedValue({
+      scannedAt: '2026-12-16T15:40:00.000Z',
+      status: 'ok',
+      browsers: [],
+      targets: [],
+      totalReclaimableBytes: 0,
+      totalFiles: 0,
+      runningBrowsers: [],
+      warnings: [],
+    }),
+    cleanBrowserCookies: vi.fn().mockResolvedValue({
+      success: true,
+      dryRun: true,
+      totalBytesFreed: 0,
+      totalFilesRemoved: 0,
+      totalSkippedLocked: 0,
+      totalSkippedRunning: 0,
+      outcomes: [],
+      logs: [],
+    }),
+    onCookieProgress: vi.fn().mockReturnValue(() => {}),
     ...overrides,
   };
 }
