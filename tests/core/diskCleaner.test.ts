@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -449,6 +450,109 @@ describe('electron/diskCleaner.cjs elevated script & end-to-end mocked workflows
     expect(script).not.toContain('bad.inf');
     expect(script).not.toContain('System32');
   });
+
+  it(
+    'executes generated PowerShell measure and cleanup scripts against nested temp folders and junctions accurately',
+    () => {
+      if (process.platform !== 'win32') return;
+
+      const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-ps-nested-'));
+      const targetRoot = path.join(sandbox, 'cache');
+      const sharedCache = path.join(targetRoot, 'SharedFileCache');
+      const deepDir = path.join(targetRoot, 'deep', 'nested');
+      const emptySub = path.join(targetRoot, 'empty-sub');
+      const victimDir = path.join(sandbox, 'victim');
+      fs.mkdirSync(sharedCache, { recursive: true });
+      fs.mkdirSync(deepDir, { recursive: true });
+      fs.mkdirSync(emptySub, { recursive: true });
+      fs.mkdirSync(victimDir, { recursive: true });
+
+      const f1 = path.join(sharedCache, 'pkg1.bin');
+      const f2 = path.join(deepDir, 'readonly.bin');
+      const victimFile = path.join(victimDir, 'keep.txt');
+      fs.writeFileSync(f1, Buffer.alloc(4096));
+      fs.writeFileSync(f2, Buffer.alloc(1024));
+      fs.chmodSync(f2, 0o444); // Read-only file inside nested subfolder
+      fs.writeFileSync(victimFile, 'DO NOT TOUCH');
+
+      const junctionPath = path.join(targetRoot, 'escape-junction');
+      let hasJunction = false;
+      try {
+        fs.symlinkSync(victimDir, junctionPath, 'junction');
+        hasJunction = true;
+      } catch {
+        hasJunction = false;
+      }
+
+      try {
+        // 1. Run buildElevatedMeasureScript in real PowerShell (non-elevated on temp dir)
+        const measurePs = path.join(sandbox, 'measure.ps1');
+        const measureJson = path.join(sandbox, 'measure.json');
+        fs.writeFileSync(
+          measurePs,
+          diskCleaner.buildElevatedMeasureScript({
+            resultJsonPath: measureJson,
+            dirs: [targetRoot],
+            env: MOCK_WIN_ENV,
+          }),
+          'utf8'
+        );
+        execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', measurePs], {
+          windowsHide: true,
+        });
+        const measured = JSON.parse(fs.readFileSync(measureJson, 'utf8'));
+        const entry = measured.results[diskCleaner.normalizeComparePath(targetRoot)];
+        expect(entry.bytes).toBe(5120);
+        expect(entry.itemCount).toBe(2);
+
+        // 2. Run buildElevatedCleanupScript in real PowerShell (via windowsTempDirs -> Remove-SafeDirectoryContents)
+        const cleanupPs = path.join(sandbox, 'cleanup.ps1');
+        const cleanupJson = path.join(sandbox, 'cleanup.json');
+        fs.writeFileSync(
+          cleanupPs,
+          diskCleaner.buildElevatedCleanupScript({
+            resultJsonPath: cleanupJson,
+            windowsTempDirs: [targetRoot],
+            env: MOCK_WIN_ENV,
+          }),
+          'utf8'
+        );
+        execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', cleanupPs], {
+          windowsHide: true,
+        });
+
+        const cleaned = JSON.parse(fs.readFileSync(cleanupJson, 'utf8'));
+        const outcome = cleaned.outcomes.windows_temp;
+        expect(outcome.status).toBe('done');
+        expect(outcome.itemsRemoved).toBe(2);
+        expect(outcome.bytesFreed).toBe(5120);
+        expect(outcome.skippedLocked).toBe(0);
+
+        // Root preserved; nested files and empty subdirectories removed; junction target untouched
+        expect(fs.existsSync(targetRoot)).toBe(true);
+        expect(fs.existsSync(f1)).toBe(false);
+        expect(fs.existsSync(f2)).toBe(false);
+        expect(fs.existsSync(sharedCache)).toBe(false);
+        expect(fs.existsSync(deepDir)).toBe(false);
+        expect(fs.existsSync(emptySub)).toBe(false);
+        expect(fs.existsSync(victimFile)).toBe(true);
+        expect(fs.readFileSync(victimFile, 'utf8')).toBe('DO NOT TOUCH');
+      } finally {
+        try {
+          if (hasJunction) fs.rmSync(junctionPath, { recursive: false, force: true });
+        } catch {
+          // Ignore junction cleanup errors
+        }
+        try {
+          if (fs.existsSync(f2)) fs.chmodSync(f2, 0o666);
+        } catch {
+          // Ignore chmod cleanup errors
+        }
+        fs.rmSync(sandbox, { recursive: true, force: true });
+      }
+    },
+    20_000
+  );
 
   it('generates strictly read-only elevated measurement PowerShell and merges admin-scanned locked folders', async () => {
     const measureScript = diskCleaner.buildElevatedMeasureScript({

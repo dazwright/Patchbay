@@ -71,10 +71,16 @@ export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
   const isPreview = activeResult.dryRun;
   const isCanceled = !!activeResult.canceledByUser;
   const isSuccess = activeResult.success;
+  const allLocked =
+    !isPreview &&
+    !isCanceled &&
+    isSuccess &&
+    activeResult.totalItemsRemoved === 0 &&
+    activeResult.totalSkippedLocked > 0;
 
   const toneClass = isPreview
     ? 'pb-alert-info'
-    : isCanceled
+    : isCanceled || allLocked
       ? 'pb-alert-warning'
       : isSuccess
         ? 'pb-alert-ok'
@@ -86,9 +92,9 @@ export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
         <div className="flex items-start gap-2.5 min-w-0">
           {isPreview ? (
             <Eye className="w-4 h-4 text-slate-300 shrink-0 mt-0.5" />
-          ) : isSuccess && !isCanceled ? (
+          ) : isSuccess && !isCanceled && !allLocked ? (
             <CheckCircle2 className="w-4 h-4 text-teal-300 shrink-0 mt-0.5" />
-          ) : isCanceled ? (
+          ) : isCanceled || allLocked ? (
             <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
           ) : (
             <ShieldAlert className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
@@ -108,6 +114,8 @@ export const CleanupResultBanner: React.FC<CleanupResultBannerProps> = ({
                 </>
               ) : isCanceled && activeResult.totalItemsRemoved === 0 ? (
                 'Windows administrator permission was canceled, so system folders were not changed.'
+              ) : allLocked ? (
+                "No files could be removed right now because Windows or another app is currently using them."
               ) : isSuccess ? (
                 <>
                   Cleanup finished: freed{' '}

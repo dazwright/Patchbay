@@ -1877,7 +1877,7 @@ try {
         if ($folderPath -and (Test-Path -LiteralPath $folderPath)) {
           $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
           $rootDirInfo = Get-Item -LiteralPath $folderPath -Force -ErrorAction SilentlyContinue
-          if ($rootDirInfo -and $rootDirInfo.PSIsContainer -and (($rootDirInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+          if ($rootDirInfo -and ($rootDirInfo -is [System.IO.DirectoryInfo]) -and (($rootDirInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
             $stack.Push($rootDirInfo)
             while ($stack.Count -gt 0) {
               $curDir = $stack.Pop()
@@ -1885,7 +1885,7 @@ try {
               try { $entries = $curDir.GetFileSystemInfos() } catch { continue }
               foreach ($entry in $entries) {
                 if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-                if ($entry.PSIsContainer) {
+                if ($entry -is [System.IO.DirectoryInfo]) {
                   $stack.Push($entry)
                 } else {
                   $itSize += [int64]$entry.Length
@@ -1900,7 +1900,7 @@ try {
           $filePath = [string]$it.Path
           if ($filePath -and (Test-Path -LiteralPath $filePath)) {
             $fi = Get-Item -LiteralPath $filePath -Force -ErrorAction SilentlyContinue
-            if ($fi -and -not $fi.PSIsContainer) {
+            if ($fi -and -not ($fi -is [System.IO.DirectoryInfo])) {
               $itSize = [int64]$fi.Length
             }
           }
@@ -2001,7 +2001,7 @@ function Remove-SafeDirectoryContents([string[]]$dirs) {
   foreach ($dirPath in $dirs) {
     if (-not $dirPath -or -not (Test-Path -LiteralPath $dirPath)) { continue }
     $rootInfo = Get-Item -LiteralPath $dirPath -Force -ErrorAction SilentlyContinue
-    if (-not $rootInfo -or -not $rootInfo.PSIsContainer -or (Test-IsReparsePoint $rootInfo)) {
+    if (-not $rootInfo -or -not ($rootInfo -is [System.IO.DirectoryInfo]) -or (Test-IsReparsePoint $rootInfo)) {
       continue
     }
 
@@ -2021,13 +2021,15 @@ function Remove-SafeDirectoryContents([string[]]$dirs) {
 
       foreach ($child in $children) {
         if (Test-IsReparsePoint $child) { continue }
-        if ($child.PSIsContainer) {
+        if ($child -is [System.IO.DirectoryInfo]) {
           $stack.Push($child)
           $subDirs.Add($child)
         } else {
           $len = [int64]$child.Length
           try {
-            $child.Attributes = [System.IO.FileAttributes]::Normal
+            if (($child.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+              $child.Attributes = $child.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)
+            }
             [System.IO.File]::Delete($child.FullName)
             $bytesFreed += $len
             $itemsRemoved++
@@ -2045,6 +2047,9 @@ function Remove-SafeDirectoryContents([string[]]$dirs) {
     foreach ($sd in $orderedDirs) {
       try {
         if (-not (Test-IsReparsePoint $sd)) {
+          if (($sd.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+            $sd.Attributes = $sd.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)
+          }
           [System.IO.Directory]::Delete($sd.FullName, $false)
         }
       } catch {
@@ -2097,10 +2102,18 @@ $wuDirs = @(${wuList})
 if ($wuDirs.Count -gt 0) {
   $stoppedServices = @()
   try {
-    foreach ($svcName in @('wuauserv', 'bits')) {
+    foreach ($svcName in @('wuauserv', 'bits', 'UsoSvc', 'cryptSvc')) {
       $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
       if ($svc -and $svc.Status -eq 'Running') {
         Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
+        try {
+          $svc.Refresh()
+          if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+            $svc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(5))
+          }
+        } catch {
+          # Proceed cleanly if service takes longer to stop.
+        }
         $stoppedServices += $svcName
       }
     }
@@ -2232,7 +2245,7 @@ foreach ($t in $targets) {
 
   if ($dirPath -and (Test-Path -LiteralPath $dirPath)) {
     $rootInfo = Get-Item -LiteralPath $dirPath -Force -ErrorAction SilentlyContinue
-    if ($rootInfo -and $rootInfo.PSIsContainer -and -not (Test-IsReparsePoint $rootInfo)) {
+    if ($rootInfo -and ($rootInfo -is [System.IO.DirectoryInfo]) -and -not (Test-IsReparsePoint $rootInfo)) {
       $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
       $stack.Push($rootInfo)
       while ($stack.Count -gt 0 -and $visited -lt $maxEntries) {
@@ -2254,7 +2267,7 @@ foreach ($t in $targets) {
             $skippedCount++
             continue
           }
-          if ($child.PSIsContainer) {
+          if ($child -is [System.IO.DirectoryInfo]) {
             $stack.Push($child)
           } else {
             $bytes += [int64]$child.Length
